@@ -1,161 +1,429 @@
 # 小爱音箱本地大模型桥接
 
-把小爱音箱变成"本地大模型语音助手"：喊「小爱同学」，再说「请问 ××」，音箱把问题交给局域网里的模型服务，拿到回答用音箱自己的声音念出来。
+把小爱音箱变成"本地大模型语音助手"：喊「小爱同学」，再说「请问 ××」，音箱把问题交给局域网里的模型服务，拿到回答后用音箱自己的声音念出来。
 
-唤醒、识别、播报全部还是小米原生能力，只在"回答"这一环换成了你的模型。模型跑在自己家里，问题不出局域网。
+唤醒、识别、播报仍然是小米原生能力，只把"回答"这一环换成你自己的模型。模型跑在家里，问题不出局域网，也不花云端 API 的钱。
 
-## 它能做什么
+> 适用机型：**小爱音箱 Pro（LX06）**、**Xiaomi 智能音箱 Pro（OH2P）**。其他型号请勿尝试。
+
+---
+
+## 目录
+
+- [0. 先看效果，判断要不要折腾](#0-先看效果判断要不要折腾)
+- [1. 开始前检查清单](#1-开始前检查清单)
+- [2. 下载项目](#2-下载项目)
+- [3. 找到音箱 IP 并登录](#3-找到音箱-ip-并登录)
+- [4. 确认模型服务可用](#4-确认模型服务可用)
+- [5. 写配置](#5-写配置)
+- [6. 传到音箱](#6-传到音箱)
+- [7. 启动与验证](#7-启动与验证)
+- [8. 可选：免密 SSH 与开机自启](#8-可选免密-ssh-与开机自启)
+- [9. 可选：联网搜索](#9-可选联网搜索)
+- [10. 日常使用](#10-日常使用)
+- [11. 换模型、改配置](#11-换模型改配置)
+- [12. 常见问题](#12-常见问题)
+- [13. 卸载](#13-卸载)
+- [14. 安全提醒](#14-安全提醒)
+- [15. 技术细节](#15-技术细节)
+
+---
+
+## 0. 先看效果，判断要不要折腾
 
 | 能力 | 表现 |
 |---|---|
-| 唤醒式问答 | 说「请问 今天适合跑步吗」，普通指令（放歌、音量、家居控制）完全不受影响 |
-| 本地模型回答 | 接 LM Studio / vLLM / Ollama / 自建服务，模型在局域网内，无需联网 |
-| 联网搜索（可选） | 接 Tavily，新闻、天气这类实时问题先检索再让模型总结 |
-| 上下文记忆 | 保留最近 4 轮，「那上海呢」能接住；闲置 180 秒自动清空，说「请问重新开始」立即清空 |
-| 可打断 | 播报中再喊「小爱同学」立刻停止 |
-| 模型跟随 | 请求失败时自动查当前可用模型重试一次，换模型不用改配置 |
+| 唤醒式问答 | 说「请问 今天适合跑步吗」，其他指令（放歌、音量、智能家居）完全不受影响 |
+| 本地模型回答 | 模型在局域网内，断网也能答常识问题 |
+| 联网搜索（可选） | 新闻、天气这类实时问题先检索再让模型总结 |
+| 上下文记忆 | 保留最近 4 轮，「那上海呢」能接上；闲置 180 秒自动清空，说「请问重新开始」立即清空 |
+| 可打断 | 播报中再喊「小爱同学」立刻停 |
+| 模型跟随 | 请求失败自动换当前可用模型重试一次，换模型不用改配置 |
 
-## 先确认这 5 件事
+代价：需要刷机（失保、有变砖风险），需要一台常年开机的电脑跑模型，全部操作是命令行。
 
-1. **机型**：小爱音箱 Pro（LX06）或 Xiaomi 智能音箱 Pro（OH2P）。**其他型号不要尝试。**
-2. **已刷补丁固件**：本项目依赖 [open-xiaoai](https://github.com/idootop/open-xiaoai) 的补丁固件（它负责开启 SSH 和开机钩子）。没刷过的先看它的 [刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md)。
-3. **能 SSH 登录**：`ssh -o HostKeyAlgorithms=+ssh-rsa root@音箱IP`，刷机后的默认密码是 `open-xiaoai`。
-4. **有模型服务**：局域网里任意 OpenAI 兼容服务，确认 `curl http://模型机IP:端口/v1/models` 有返回。常见默认端口：LM Studio `1234`、vLLM `8000`、Ollama `11434`（路径带 `/v1`）。
-5. **会一点点命令行**：需要在一台电脑上执行几条 `ssh` 命令。Windows 用 Git Bash 或 WSL 也可以。
+## 1. 开始前检查清单
 
-## 下载后先看目录
+逐项确认，缺一项都跑不起来：
 
-| 文件 | 作用 |
-|---|---|
-| `bridge.sh` | 主程序：读识别结果 → 调模型/搜索 → TTS 播报；含打断、回退、记忆 |
-| `service.sh` | 服务管理：`start` / `stop` / `status`，崩溃自动拉起 |
-| `set-model.sh` | 列出、切换模型，改完自动重启并测试 |
-| `init.sh` | 开机入口：恢复免密 SSH → 开机模型检测 → 启动服务 |
-| `ask-test.sh` | 不用喊话，注入一轮"唤醒+识别"来测链路 |
-| `selftest.sh` | 60 项离线自测，在电脑上跑，不需要音箱 |
-| `conf/local-llm.conf.example` | 配置模板，改完另存为 `local-llm.conf` |
+- [ ] **机型**是 LX06 或 OH2P（音箱底部标签可查）
+- [ ] 音箱已刷 [open-xiaoai](https://github.com/idootop/open-xiaoai) 补丁固件，参考其 [刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md)。没刷过就先刷，本项目不包含刷机。
+- [ ] 音箱和电脑在**同一个局域网**
+- [ ] 有一台能跑模型的电脑，且能提供 OpenAI 兼容接口（见第 4 节）
+- [ ] 电脑上有 `ssh`、`curl` 命令（macOS / Linux 自带；Windows 用 Git Bash 或 WSL）
+- [ ] 准备一个终端：macOS 用「终端」，Windows 用 Git Bash
 
-## 部署（三步）
-
-所有文件都放音箱的 `/data/local-llm/`。音箱根目录只读、`/data` 只有十几 MB，别往上面放其他东西。
-
-先在电脑上设置音箱地址，后面命令都复用它：
+## 2. 下载项目
 
 ```sh
-SPEAKER=192.168.31.227   # 改成你的音箱 IP
+git clone https://github.com/songyaru/xiaoai-local-llm.git
+cd xiaoai-local-llm
 ```
 
-**第 1 步：准备配置**
+没有 git 的话，在仓库页面点 **Code → Download ZIP**，解压后进入目录。
 
-复制模板并修改，至少改两行：
+进入目录后确认文件齐全：
+
+```sh
+ls
+# README.md  bridge.sh  service.sh  set-model.sh  init.sh  ask-test.sh  selftest.sh  conf
+```
+
+**目录说明**
+
+| 文件 | 作用 | 你需不需要改 |
+|---|---|---|
+| `bridge.sh` | 主程序：读识别结果 → 调模型/搜索 → TTS 播报 | 不用改 |
+| `service.sh` | 服务管理：start / stop / status，崩溃自动拉起 | 不用改 |
+| `set-model.sh` | 列出、切换模型，改完自动重启并测试 | 不用改 |
+| `init.sh` | 开机入口：恢复免密 SSH → 模型检测 → 启动服务 | 不用改 |
+| `ask-test.sh` | 不喊话，注入一轮"唤醒+识别"测试链路 | 不用改 |
+| `selftest.sh` | 60 项离线自测，在电脑上跑，不需要音箱 | 不用改 |
+| `conf/local-llm.conf.example` | 配置模板 | **必须改**，见第 5 节 |
+
+## 3. 找到音箱 IP 并登录
+
+**找 IP 的三种办法**：
+
+1. 登录路由器管理页（一般是 `192.168.31.1` 或 `192.168.1.1`），在 DHCP 客户端列表里找主机名 `LX06` / `OH2P`。
+2. macOS/Linux 终端执行 `arp -a | grep -i -E "lx06|oh2p"`，或先 `ping` 一遍全网段再查。
+3. 用扫描工具（如 `nmap -sn 192.168.31.0/24`）看哪台设备厂商是 Xiaomi。
+
+拿到 IP 后先测试登录，密码默认是 `open-xiaoai`：
+
+```sh
+SPEAKER=192.168.31.227      # 换成你的音箱 IP
+ssh -o HostKeyAlgorithms=+ssh-rsa root@$SPEAKER
+```
+
+- 提示 `no matching host key type found`：命令里必须带 `-o HostKeyAlgorithms=+ssh-rsa`（旧版 Dropbear 只支持 ssh-rsa）。
+- 连不上：确认和音箱在同一 Wi-Fi/网段；重新插电重启音箱再试。
+- **登录成功后输入 `exit` 退出**，后续命令都在电脑上执行。
+
+登录进去可以顺手看下空间（`/data` 通常只剩几 MB，够放脚本，不够放模型）：
+
+```sh
+df -h /data
+```
+
+## 4. 确认模型服务可用
+
+桥接只依赖两个接口：`GET /v1/models` 和 `POST /v1/chat/completions`。任何满足这两点的服务都能用。
+
+**常见服务怎么起：**
+
+| 服务 | 启动 | 默认地址 |
+|---|---|---|
+| LM Studio | 载入模型 → Developer 页 → Start Server | `http://电脑IP:1234/v1` |
+| vLLM | `vllm serve <模型名> --host 0.0.0.0 --port 8000` | `http://电脑IP:8000/v1` |
+| Ollama | `OLLAMA_HOST=0.0.0.0 ollama serve` | `http://电脑IP:11434/v1` |
+
+**在电脑上验证**（把地址换成你的）：
+
+```sh
+curl -s http://192.168.31.10:1234/v1/models
+```
+
+预期返回包含模型 id 的 JSON：
+
+```json
+{"object":"list","data":[{"id":"qwen3-27b","object":"model"}, ...]}
+```
+
+记下 `id` 字段的值，第 5 节要用。
+
+再验证一次对话接口能通（把 `模型id` 换掉）：
+
+```sh
+curl -s http://192.168.31.10:1234/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"模型id","messages":[{"role":"user","content":"说一个字"}],"max_tokens":16}'
+```
+
+**常见失败**
+
+- `Connection refused`：服务没启动，或只监听了 `127.0.0.1`。LM Studio 要开 "Serve on Local Network"，vLLM 要 `--host 0.0.0.0`，Ollama 要 `OLLAMA_HOST=0.0.0.0`。
+- 能 `curl` 通但音箱连不上：电脑防火墙放行该端口；确认音箱和电脑同网段。
+- 返回 404：地址少了 `/v1`（Ollama 是 `:11434/v1`，不是 `:11434`）。
+
+## 5. 写配置
+
+复制模板，然后用任意文本编辑器打开 `local-llm.conf`：
 
 ```sh
 cp conf/local-llm.conf.example local-llm.conf
-# 编辑 local-llm.conf：
-#   MODEL_URL   改成你的模型服务地址，例如 http://192.168.31.10:1234/v1/chat/completions
-#   MODEL_NAME  改成 /v1/models 里列出的模型 id，例如 qwen3-27b
-# 需要联网搜索的话，再准备 tavily.key（下一步写入）
 ```
 
-**第 2 步：传到音箱**
-
-音箱没有装 sftp-server，`scp` 会失败，用 `ssh` 管道传：
+**最少改两行：**
 
 ```sh
+MODEL_URL='http://192.168.31.10:1234/v1/chat/completions'
+MODEL_NAME='qwen3-27b'
+```
+
+**全部配置项：**
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `MODEL_URL` | — | 模型服务完整地址，必须以 `/v1/chat/completions` 结尾 |
+| `MODEL_NAME` | — | 第 4 节记下的模型 id；服务端支持路由别名时也可填别名 |
+| `TRIGGER_WORD` | `请问` | 触发词：**开头**是这个词的最终识别结果才交给模型，例：「请问 今天天气」 |
+| `SYSTEM_PROMPT` | 已内置 | 控制回答长度、风格、安全边界；建议保持，可微调 |
+| `INSTRUCTION_LOG` | `/tmp/mico_aivs_lab/instruction.log` | 固件写识别结果的路径，一般不用改 |
+| `EVENT_LOG` | `/tmp/mico_aivs_lab/event.log` | 固件写唤醒事件的路径，一般不用改 |
+| `REQUEST_TIMEOUT` | `90` | 单次模型请求超时（秒） |
+| `POLL_INTERVAL` | `0.2` | 轮询日志间隔（秒） |
+| `MODEL_FALLBACK_ENABLED` | `1` | 请求失败时自动换可用模型重试一次；`0` 关闭 |
+| `HISTORY_TURNS` | `4` | 上下文记忆保留轮数；`0` 关闭记忆 |
+| `HISTORY_TTL` | `180` | 闲置多少秒清空记忆 |
+| `HISTORY_DIR` | `/tmp/local-llm.history` | 记忆存放目录（内存盘，重启清空） |
+| `TAVILY_KEY_FILE` | `/data/local-llm/tavily.key` | 联网搜索 key 路径，不配置就跳过搜索 |
+| `TAVILY_RESULTS` | `3` | 每次检索条数 |
+
+改完在电脑上先做语法检查，避免把引号写坏：
+
+```sh
+sh -n local-llm.conf   # 没有输出就是没问题
+```
+
+## 6. 传到音箱
+
+音箱根目录只读，可写分区只有 `/data`；所有文件放 `/data/local-llm/`。音箱没装 sftp-server，**`scp` 会失败**，用 `ssh` 管道传。
+
+```sh
+# 建目录
 ssh root@$SPEAKER 'mkdir -p /data/local-llm'
 
-for f in bridge.sh service.sh set-model.sh ask-test.sh init.sh local-llm.conf; do
+# 传核心文件
+for f in bridge.sh service.sh set-model.sh ask-test.sh local-llm.conf; do
   ssh root@$SPEAKER "cat > /data/local-llm/$f" < "$f"
 done
 
+# 加执行权限并检查
 ssh root@$SPEAKER 'chmod +x /data/local-llm/*.sh && ls -l /data/local-llm/'
 ```
 
-**第 3 步：启动并验证**
+**校验文件是否完整**（两边 md5 应一致）：
+
+```sh
+md5sum bridge.sh local-llm.conf
+ssh root@$SPEAKER 'md5sum /data/local-llm/bridge.sh /data/local-llm/local-llm.conf'
+```
+
+这一步只传 5 个文件。`init.sh` 属于可选项（开机自启），按需在第 8 节追加。
+
+## 7. 启动与验证
+
+分四层验证，哪层断了就知道问题在哪：
+
+**第 1 层：服务起来了吗**
 
 ```sh
 ssh root@$SPEAKER 'sh /data/local-llm/service.sh start'
 ssh root@$SPEAKER 'sh /data/local-llm/service.sh status'
-ssh root@$SPEAKER 'tail -5 /tmp/local-llm.log'
+# 预期：local-llm running (PID xxxx)
 ```
 
-日志里出现 `watcher_ready trigger=请问 model=你的模型名` 就算起来了。再直接问一句模型（不走语音，不出声）：
+**第 2 层：看日志**
+
+```sh
+ssh root@$SPEAKER 'tail -5 /tmp/local-llm.log'
+# 预期最后一行形如：
+# 2026-12-05 10:00:00 watcher_ready trigger=请问 model=qwen3-27b
+```
+
+**第 3 层：模型通不通**（不出声，不走语音）
 
 ```sh
 ssh root@$SPEAKER 'sh /data/local-llm/bridge.sh query "今天适合跑步吗"'
+# 预期：直接打印一段中文回答
 ```
 
-能打印出回答，说明模型这一环通了；然后对着音箱喊「小爱同学」，再说「请问 今天适合跑步吗」，听它念出来。
+**第 4 层：完整语音链路**
 
-## 可选：免密 SSH 和开机自启
-
-免密登录（推荐，省得每次输密码）：
+对着音箱喊「小爱同学」，听到应答后说「**请问** 今天适合跑步吗」。
 
 ```sh
-# 电脑上的公钥路径按实际修改
-ssh root@$SPEAKER 'mkdir -p /data/etc/dropbear && cat >> /data/etc/dropbear/authorized_keys && chmod 600 /data/etc/dropbear/authorized_keys' < ~/.ssh/id_ed25519.pub
-ssh root@$SPEAKER 'cat > /data/init.sh' < init.sh
+ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
+# 预期依次出现：
+# voice_request_accepted → model_reply_received → tts_playback_started → tts_playback_completed
 ```
 
-`init.sh` 会把公钥从 `/data` 挂载到只读的 `/etc/dropbear/`，并启动服务。补丁固件的 rc.local 已经写好了开机执行 `/data/init.sh` 的钩子，**不需要改只读的 /etc**。没做这一步也有替代方案：每次重启后手动 `sh /data/local-llm/service.sh start`。
+**各层失败对应的检查点**
 
-## 日常使用
+| 卡在哪 | 检查 |
+|---|---|
+| 第 1 层没 running | `ls /data/local-llm/` 文件是否齐；`sh -n /data/local-llm/bridge.sh` 语法；`cat /tmp/local-llm.log` |
+| 第 2 层没有 watcher_ready | 配置文件被 source 失败（引号/中文标点）；`sh -n /data/local-llm/local-llm.conf` |
+| 第 3 层报 `model_request_failed` | 回到第 4 节：音箱里 `curl http://模型机:端口/v1/models` 通不通；`MODEL_NAME` 是否在列表里 |
+| 第 3 层通、第 4 层没反应 | 触发词没匹配：必须**以「请问」开头**且是最终识别结果；试「请问 你好」 |
+| 有回答但没声音 | 看日志有没有 `tts_playback_completed`；`tts_not_ready` 会自动重试；检查音箱是否静音/音量为 0 |
+
+## 8. 可选：免密 SSH 与开机自启
+
+免密登录省得每次输密码；开机自启让音箱重启后自动恢复。两个都靠 `/data/init.sh`。
+
+```sh
+# 1) 公钥持久化到 /data（根目录只读，不能直接改 /etc）
+ssh root@$SPEAKER 'mkdir -p /data/etc/dropbear && cat >> /data/etc/dropbear/authorized_keys && chmod 600 /data/etc/dropbear/authorized_keys' < ~/.ssh/id_ed25519.pub
+
+# 2) 写开机脚本
+ssh root@$SPEAKER 'cat > /data/init.sh' < init.sh
+
+# 3) 立即执行一次，验证挂载和服务
+ssh root@$SPEAKER 'sh /data/init.sh; mount | grep dropbear; sh /data/local-llm/service.sh status'
+```
+
+`init.sh` 做三件事：把公钥从 `/data` bind mount 到只读的 `/etc/dropbear/`、开机检查模型、启动服务。
+
+补丁固件的 `/etc/rc.local` 已经内置了"存在 `/data/init.sh` 就执行"的钩子，**不需要改只读的 /etc**。
+
+没做这一步的替代方案：每次音箱重启后手动 `sh /data/local-llm/service.sh start`。
+
+> 维护公钥时注意：删除或修改 `/data/etc/dropbear/authorized_keys` 要**原地写回**（`cat 新内容 > 原文件`），不要用 `mv` 替换，否则 bind mount 还指向旧文件。
+
+## 9. 可选：联网搜索
+
+1. 到 [tavily.com](https://tavily.com) 注册，拿一个 `tvly-` 开头的 key（有免费额度）。
+2. 写进音箱：
+
+```sh
+ssh root@$SPEAKER 'cat > /data/local-llm/tavily.key && chmod 600 /data/local-llm/tavily.key'
+# 粘贴 key 后按 Ctrl-D
+```
+
+3. 重启服务生效：
+
+```sh
+ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop; sh /data/local-llm/service.sh start'
+```
+
+4. 验证：问「请问 今天的新闻」。日志出现 `search_request` / 回答末尾提到来源，即生效。
+
+key 格式不对（不以 `tvly-` 开头）会被当成未配置，搜索自动跳过，模型直接回答，不会报错。
+
+## 10. 日常使用
 
 | 想做什么 | 命令 / 说法 |
 |---|---|
-| 看服务状态 | `sh /data/local-llm/service.sh status` |
-| 重启服务 | `sh /data/local-llm/service.sh stop` 再 `start` |
-| 换模型 | 改 `local-llm.conf` 的 `MODEL_NAME`，重启服务；或 `sh /data/local-llm/set-model.sh --list` |
-| 跟随服务端当前模型 | `sh /data/local-llm/set-model.sh --auto` |
-| 问一句但不出声 | `sh /data/local-llm/bridge.sh query "你的问题"` |
-| 清空记忆 | 对音箱说「请问 重新开始」 |
-| 临时停用 | `sh /data/local-llm/service.sh stop`（音箱原生功能不受影响） |
-| 跑离线自测 | 在电脑上 `sh selftest.sh` |
+| 看状态 | `sh /data/local-llm/service.sh status` |
+| 启动 / 停止 | `sh /data/local-llm/service.sh start` / `stop` |
+| 重启 | `sh /data/local-llm/service.sh stop` 再 `start` |
+| 问一句但不出声 | `sh /data/local-llm/bridge.sh query "问题"` |
+| 单独测搜索 | `sh /data/local-llm/bridge.sh search "问题"` |
+| 模拟一轮语音（不用喊） | `sh /data/local-llm/ask-test.sh "请问 问题"` |
+| 清空记忆 | 对音箱说「请问 重新开始」，或 `rm -rf /tmp/local-llm.history` |
+| 看实时日志 | `tail -f /tmp/local-llm.log` |
+| 跑离线自测 | 在电脑的仓库目录执行 `sh selftest.sh` |
 
-## 常见问题
+日志超过 128KB 会自动截断重写，不用手动清理；记忆存在内存盘，重启即清空。
 
-| 现象 | 原因与处理 |
-|---|---|
-| 喊了「请问 ××」没反应 | 先看 `tail /tmp/local-llm.log`：没有 `voice_request_accepted` 说明触发词没匹配上（要说**开头**就是「请问」，且是最终识别结果）；检查 `TRIGGER_WORD` 是否被改过 |
-| 日志里有 `model_request_failed` | 模型服务不通或模型名不对。`curl http://模型机:端口/v1/models` 检查；确认 `MODEL_NAME` 在列表里 |
-| `curl: (7) Connection refused` | 模型服务没启动，或地址/端口写错，或电脑防火墙拦截 |
-| 回答出来了但没声音 | 看日志有没有 `tts_playback_completed`；`tts_not_ready` 会自动重试 6 次。音箱静音/音量为 0 也会这样 |
-| 有的回答不播报 | 音箱固件对敏感内容有过滤，这一层绕不过去。系统提示词里已要求模型避开，但不可能 100% |
-| 播报很长、想打断 | 直接再喊「小爱同学」，桥接会停掉当前回答 |
-| 改完配置没生效 | 配置是启动时读取的，要 `service.sh stop` 再 `start` |
-| 重启后服务没起来 | 没配 `init.sh` 或没挂载授权文件；手动 `sh /data/init.sh` 看输出 |
+## 11. 换模型、改配置
 
-## 卸载
+改任何配置后都要重启服务：
+
+```sh
+ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop; sh /data/local-llm/service.sh start'
+```
+
+**换模型**（目标模型必须已在服务端可用）：
+
+```sh
+# 看服务端有哪些模型
+ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --list'
+
+# 切换并自动重启、测试
+ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh 新模型id'
+
+# 自动跟随服务端当前模型
+ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --auto'
+```
+
+`set-model.sh` 会自动备份配置到 `/data/local-llm/backups/`（保留最近 10 份），切换后校验 `watcher_ready model=` 是否生效，失败会回滚。
+
+**改触发词**：把 `TRIGGER_WORD` 改成别的词（如 `问一下`），重启，然后说「问一下 天气」。注意只有**开头**匹配，且普通指令仍然归小米原生，不冲突。
+
+**改回答风格**：编辑 `SYSTEM_PROMPT`，比如限制字数（适合靠音量键打断的场景）、要求更口语化。
+
+## 12. 常见问题
+
+**Q：喊「请问 ××」完全没反应**
+
+1. `tail -20 /tmp/local-llm.log`，有没有 `voice_request_accepted`。
+2. 没有的话，换个说法试：「请问 你好」。触发词必须在**开头**。
+3. 确认说的是最终识别结果（屏幕上能看到文字），中途打断不算。
+4. 检查 `TRIGGER_WORD` 有没有被改过、配置有没有语法错误。
+
+**Q：日志里有 `model_request_failed`**
+
+音箱侧执行 `curl -s http://模型机IP:端口/v1/models`。不通就回到第 4 节排查；通了就看 `MODEL_NAME` 是否在返回的 id 列表里。
+
+**Q：`curl: (7) Couldn't connect to server` / `Connection refused`**
+
+模型服务没起、地址端口写错、或只监听了本机。LM Studio 开 "Serve on Local Network"，vLLM 加 `--host 0.0.0.0`，Ollama 加 `OLLAMA_HOST=0.0.0.0`；再检查电脑防火墙。
+
+**Q：回答成功但音箱不出声**
+
+看日志：`tts_playback_completed` 说明播了，那就是音量/静音问题；只有 `tts_not_ready` 说明固件 TTS 没初始化，桥接会自动重试 6 次，仍然失败就重启服务再试。
+
+**Q：有的问题答了但被截断/不播**
+
+音箱固件对敏感内容有过滤，这一层绕不过去。系统提示词里已经要求模型避开，但不可能 100%。
+
+**Q：回答很长，怎么打断**
+
+直接再喊「小爱同学」，桥接会停掉当前回答和播放。
+
+**Q：改完配置没生效**
+
+配置只在启动时读取，必须 `stop` 再 `start`。
+
+**Q：重启后服务没起来**
+
+没做第 8 节的开机自启。手动 `sh /data/init.sh`，或至少 `sh /data/local-llm/service.sh start`。
+
+**Q：想确认语音识别出来的原文**
+
+```sh
+ssh root@$SPEAKER 'tail -3 /tmp/mico_aivs_lab/instruction.log'
+```
+
+**Q：`/data` 空间不够**
+
+`df -h /data` 看一下。清理 `/data/local-llm/backups/` 里的旧备份，别往 `/data` 放模型或大文件。
+
+## 13. 卸载
 
 ```sh
 ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop'
-ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh'
-# 如果配过免密，把 /data/etc/dropbear/authorized_keys 里对应那行删掉（注意不要 mv 替换源文件）
+ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 ```
 
-删掉后音箱回到原样，小米原生功能不受影响。
+如果配过免密，再把 `/data/etc/dropbear/authorized_keys` 里对应那行删掉（原地写回，不要 `mv`）。删除后音箱回到原样，小米原生功能不受影响；想彻底回原厂系统，按 open-xiaoai 文档把启动分区切回 `boot1`。
 
-## 安全提醒
+## 14. 安全提醒
 
-- 模型服务的 `/v1` 端口通常没有认证，只在可信局域网使用，**不要暴露到公网**。
+- 模型服务的 `/v1` 端口通常没有认证，只在可信局域网使用，不要暴露到公网。
 - Tavily key 存在音箱 `/data/local-llm/tavily.key`（权限 600），不要提交到仓库或发到公开场合。
-- 上下文记忆存在 `/tmp`（内存盘），重启即清空；想立即清除就 `rm -rf /tmp/local-llm.history`。
+- 上下文记忆存在内存盘 `/tmp`，重启即清空；介意的话随时 `rm -rf /tmp/local-llm.history`。
+
+## 15. 技术细节
+
+<details>
+<summary>实现原理与约定（想改代码的看）</summary>
+
+- 固件把识别结果写进 `INSTRUCTION_LOG`（`RecognizeResult`），唤醒事件写进 `EVENT_LOG`（`Wakeup`）。桥接轮询两个文件，用 `header.id == dialog_id` 确认"这次识别属于刚才那次唤醒"。
+- 回答通过 `ubus call mibrain text_to_speech` 合成，`mphelper pause` 抢占播放，`miplayer -f` 播放；播放中被新的 `Wakeup` 打断就终止。
+- JSON 用固件自带的 `libubox jshn.sh` 组装，`jsonfilter` 解析。
+- 失败回退：查 `/v1/models` 取一个可用 id，改运行时 `MODEL_NAME` 重试一次，不写回配置。
+- 记忆存在 `/tmp/local-llm.history`，以真实的 user/assistant 消息注入；**播报完成后**才写入，被打断或被拦截的回答不留痕，不占轮次。
+- 所有脚本兼容 BusyBox ash：没有 bash，没有 `ps -a`、`sort -V`、`head -n -1`。
+- 服务用 supervisor + PID 锁，防止重复启动；意外退出会被拉起。
+
+</details>
 
 ## 致谢与免责
 
-- 刷机、补丁固件、开机钩子来自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)。刷机会失去保修甚至变砖，请自行评估风险。
-- 本项目只做桥接，不修改小米原生的唤醒、识别和播报。
-
-## 技术细节
-
-<details>
-<summary>实现原理（想改代码的看）</summary>
-
-- 固件把语音识别结果写进 `/tmp/mico_aivs_lab/instruction.log`（`RecognizeResult`），唤醒事件写进 `event.log`（`Wakeup`）。桥接轮询两个文件，用 `header.id == dialog_id` 确认"这次识别属于刚才那次唤醒"。
-- 回答通过 `ubus call mibrain text_to_speech` 合成，`mphelper pause` 抢占播放，`miplayer -f` 播放；播放中被新的 `Wakeup` 打断就 kill 掉。
-- JSON 组装用固件自带的 `libubox jshn.sh`，解析用 `jsonfilter`。
-- 请求失败回退：查 `/v1/models` 取一个可用 id，改运行时 `MODEL_NAME` 重试一次，不写回配置。
-- 上下文记忆存在 `/tmp/local-llm.history`，以真实的 user/assistant 消息注入；播报完成后才写入，被打断或被拦截的回答不留痕。
-- 全部脚本兼容 BusyBox ash（音箱上没有 bash、没有 GNU 工具）。
-
-</details>
+- 刷机、补丁固件、开机钩子来自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)。刷机会失去保修甚至变砖，风险自担。
+- 本项目只做"识别结果 → 模型 → TTS"的桥接，不修改小米原生的唤醒、识别和播报能力。
+- 和厂商无关，仅供个人学习与家庭使用。
