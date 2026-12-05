@@ -519,6 +519,10 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 
 </details>
 
+## 许可证
+
+本项目以 [MIT 许可证](LICENSE) 开源。上游 [open-xiaoai](https://github.com/idootop/open-xiaoai) 同为 MIT。
+
 ## 致谢与免责
 
 - 刷机、补丁固件、开机钩子来自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)，刷机步骤见其 [刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md)。刷机会失去保修甚至变砖，风险自担。

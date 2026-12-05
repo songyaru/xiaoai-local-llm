@@ -1,0 +1,15 @@
+# 本地真实配置：含内网地址，可能含个人偏好
+local-llm.conf
+
+# 凭据
+*.key
+tavily.key
+
+# 运行时产物
+backups/
+*.log
+*.tmp
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
