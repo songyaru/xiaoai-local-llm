@@ -53,6 +53,20 @@
 - [ ] 电脑上有 `ssh`、`curl` 命令（macOS / Linux 自带；Windows 用 Git Bash 或 WSL）
 - [ ] 准备一个终端：macOS 用「终端」，Windows 用 Git Bash
 
+### 刷机相关的官方链接
+
+本项目只做刷机之后的桥接，刷机本身请用 open-xiaoai 项目：
+
+| 资源 | 链接 |
+|---|---|
+| open-xiaoai 项目主页（补丁固件、客户端、文档） | https://github.com/idootop/open-xiaoai |
+| **刷机教程**（拆机/接线/`update.exe` 命令/救砖） | https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md |
+| 补丁固件说明（SSH 默认密码、`/data/init.sh` 开机钩子、系统切换） | https://github.com/idootop/open-xiaoai/tree/main/packages/client-patch |
+| 刷机工具（Windows 用 Amlogic Flash Tool；macOS 用仓库自带脚本） | https://github.com/idootop/open-xiaoai/tree/main/packages/flash-tool |
+| 刷机卡在第一步（连不上设备）的排查帖 | https://github.com/idootop/open-xiaoai/issues/6 |
+
+刷机完成后回到本文第 3 节继续。
+
 ## 2. 下载项目
 
 ```sh
@@ -399,7 +413,7 @@ ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop'
 ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 ```
 
-如果配过免密，再把 `/data/etc/dropbear/authorized_keys` 里对应那行删掉（原地写回，不要 `mv`）。删除后音箱回到原样，小米原生功能不受影响；想彻底回原厂系统，按 open-xiaoai 文档把启动分区切回 `boot1`。
+如果配过免密，再把 `/data/etc/dropbear/authorized_keys` 里对应那行删掉（原地写回，不要 `mv`）。删除后音箱回到原样，小米原生功能不受影响；想彻底回原厂系统，按 [open-xiaoai 刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md) 里的「更新系统」一节把启动分区切回 `boot1`。
 
 ## 14. 安全提醒
 
@@ -424,6 +438,6 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 
 ## 致谢与免责
 
-- 刷机、补丁固件、开机钩子来自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)。刷机会失去保修甚至变砖，风险自担。
+- 刷机、补丁固件、开机钩子来自 [idootop/open-xiaoai](https://github.com/idootop/open-xiaoai)，刷机步骤见其 [刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md)。刷机会失去保修甚至变砖，风险自担。
 - 本项目只做"识别结果 → 模型 → TTS"的桥接，不修改小米原生的唤醒、识别和播报能力。
 - 和厂商无关，仅供个人学习与家庭使用。
