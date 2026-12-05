@@ -507,7 +507,7 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 ## 15. 技术细节
 
 <details>
-<summary>实现原理与约定（想改代码的看）</summary>
+<summary>实现原理与约定</summary>
 
 - 固件把识别结果写进 `INSTRUCTION_LOG`（`RecognizeResult`），唤醒事件写进 `EVENT_LOG`（`Wakeup`）。桥接轮询两个文件，用 `header.id == dialog_id` 确认"这次识别属于刚才那次唤醒"。
 - 回答通过 `ubus call mibrain text_to_speech` 合成，`mphelper pause` 抢占播放，`miplayer -f` 播放；播放中被新的 `Wakeup` 打断就终止。
