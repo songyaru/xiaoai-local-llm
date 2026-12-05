@@ -181,6 +181,8 @@ curl -s http://192.168.1.10:1234/v1/chat/completions \
 cp conf/local-llm.conf.example local-llm.conf
 ```
 
+> 复制出来的是**你的实际配置**，名字必须是 `local-llm.conf`：`bridge.sh` 启动时按这个文件名读取，传到音箱后就是 `/data/local-llm/local-llm.conf`。仓库里的 `.example` 是模板，保持原样不用改；生成的 `local-llm.conf` 已被 `.gitignore` 忽略，不会被提交。
+
 **最少改两行：**
 
 ```sh
