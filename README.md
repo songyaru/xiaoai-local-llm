@@ -13,7 +13,7 @@
 1. **刷机**：给音箱刷 open-xiaoai 补丁固件，开启 SSH。这一步由 open-xiaoai 项目负责，链接见第 1 节。
 2. **准备模型服务**：在局域网内的电脑上运行一个 OpenAI 兼容服务（LM Studio / vLLM / Ollama 等），确认 `/v1/models` 能返回模型 id。
 3. **写配置**：复制 `conf/local-llm.conf.example`，填上模型地址和模型 id。
-4. **传到音箱**：把 5 个文件放进音箱的 `/data/local-llm/`（用 ssh 管道，scp 不可用）。
+4. **传到音箱**：把 3 个必需文件（`bridge.sh`、`service.sh`、`local-llm.conf`）放进 `/data/local-llm/`（用 ssh 管道，scp 不可用）。
 5. **启动并验证**：`service.sh start`，日志出现 `watcher_ready`；用 `bridge.sh query` 确认模型互通。
 6. **使用**：喊「小爱同学」，再说「请问 ××」，音箱用原生 TTS 播报回答。
 
@@ -96,15 +96,17 @@ ls
 
 **目录说明**
 
-| 文件 | 作用 | 你需不需要改 |
+| 文件 | 必需 | 作用 |
 |---|---|---|
-| `bridge.sh` | 主程序：读识别结果 → 调模型/搜索 → TTS 播报 | 不用改 |
-| `service.sh` | 服务管理：start / stop / status，崩溃自动拉起 | 不用改 |
-| `set-model.sh` | 列出、切换模型，改完自动重启并测试 | 不用改 |
-| `init.sh` | 开机入口：恢复免密 SSH → 模型检测 → 启动服务 | 不用改 |
-| `ask-test.sh` | 不喊话，注入一轮"唤醒+识别"测试链路 | 不用改 |
-| `selftest.sh` | 60 项离线自测，在电脑上跑，不需要音箱 | 不用改 |
-| `conf/local-llm.conf.example` | 配置模板 | **必须改**，见第 5 节 |
+| `bridge.sh` | **必需** | 主程序：读识别结果 → 调模型/搜索 → TTS 播报 |
+| `service.sh` | **必需** | 服务管理：start / stop / status，崩溃自动拉起 |
+| `conf/local-llm.conf.example` | **必需** | 配置模板，改完另存为 `local-llm.conf`，见第 5 节 |
+| `init.sh` | 可选 | 开机自启 + 免密 SSH，见第 8 节 |
+| `ask-test.sh` | 可选 | 不喊话，注入一轮"唤醒+识别"来测链路 |
+| `set-model.sh` | 可选 | 命令行换模型，等价于改配置 + 重启 + 验证 |
+| `selftest.sh` | 可选 | 60 项离线自测，在电脑上跑，不需要音箱 |
+
+三个必需文件就够跑起来；可选项不传不影响任何功能。
 
 ## 3. 找到音箱 IP 并登录
 
@@ -219,8 +221,8 @@ sh -n local-llm.conf   # 没有输出就是没问题
 # 建目录
 ssh root@$SPEAKER 'mkdir -p /data/local-llm'
 
-# 传核心文件
-for f in bridge.sh service.sh set-model.sh ask-test.sh local-llm.conf; do
+# 传 3 个必需文件
+for f in bridge.sh service.sh local-llm.conf; do
   ssh root@$SPEAKER "cat > /data/local-llm/$f" < "$f"
 done
 
@@ -235,7 +237,21 @@ md5sum bridge.sh local-llm.conf
 ssh root@$SPEAKER 'md5sum /data/local-llm/bridge.sh /data/local-llm/local-llm.conf'
 ```
 
-这一步只传 5 个文件。`init.sh` 属于可选项（开机自启），按需在第 8 节追加。
+传完这 3 个就能启动，可以直接跳到第 7 节。
+
+**可选文件**按需追加，不传不影响运行：
+
+```sh
+# 想在音箱上直接换模型（否则改配置再重启即可）
+ssh root@$SPEAKER 'cat > /data/local-llm/set-model.sh' < set-model.sh
+ssh root@$SPEAKER 'chmod +x /data/local-llm/set-model.sh'
+
+# 想不喊话就测一轮完整链路
+ssh root@$SPEAKER 'cat > /data/local-llm/ask-test.sh' < ask-test.sh
+ssh root@$SPEAKER 'chmod +x /data/local-llm/ask-test.sh'
+```
+
+`init.sh`（开机自启）见第 8 节；`selftest.sh` 不用传到音箱，在电脑上跑。
 
 ## 7. 启动与验证
 
@@ -336,7 +352,8 @@ key 格式不对（不以 `tvly-` 开头）会被当成未配置，搜索自动�
 | 重启 | `sh /data/local-llm/service.sh stop` 再 `start` |
 | 问一句但不出声 | `sh /data/local-llm/bridge.sh query "问题"` |
 | 单独测搜索 | `sh /data/local-llm/bridge.sh search "问题"` |
-| 模拟一轮语音（不用喊） | `sh /data/local-llm/ask-test.sh "请问 问题"` |
+| 换模型 | 改 `local-llm.conf` 的 `MODEL_NAME`，重启（见第 11 节） |
+| 模拟一轮语音（不用喊，需装 ask-test.sh） | `sh /data/local-llm/ask-test.sh "请问 问题"` |
 | 清空记忆 | 对音箱说「请问 重新开始」，或 `rm -rf /tmp/local-llm.history` |
 | 看实时日志 | `tail -f /tmp/local-llm.log` |
 | 跑离线自测 | 在电脑的仓库目录执行 `sh selftest.sh` |
@@ -351,20 +368,25 @@ key 格式不对（不以 `tvly-` 开头）会被当成未配置，搜索自动�
 ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop; sh /data/local-llm/service.sh start'
 ```
 
-**换模型**（目标模型必须已在服务端可用）：
+**换模型**，两步（目标模型必须已在服务端可用）：
 
 ```sh
-# 看服务端有哪些模型
-ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --list'
+# 1. 在电脑上把 local-llm.conf 的 MODEL_NAME 改掉，整份传上去
+ssh root@$SPEAKER 'cat > /data/local-llm/local-llm.conf' < local-llm.conf
 
-# 切换并自动重启、测试
-ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh 新模型id'
-
-# 自动跟随服务端当前模型
-ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --auto'
+# 2. 重启
+ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop; sh /data/local-llm/service.sh start'
 ```
 
-`set-model.sh` 会自动备份配置到 `/data/local-llm/backups/`（保留最近 10 份），切换后校验 `watcher_ready model=` 是否生效，失败会回滚。
+重启后确认日志里是新模型：`tail -3 /tmp/local-llm.log` 应出现 `watcher_ready ... model=新模型id`。
+
+如果你传了可选的 `set-model.sh`，也可以用它一步完成（会自动备份、重启、校验，失败回滚）：
+
+```sh
+ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --list'       # 列模型
+ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh 新模型id'      # 切换并测试
+ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --auto'       # 跟随服务端当前模型
+```
 
 **改触发词**：把 `TRIGGER_WORD` 改成别的词（如 `问一下`），重启，然后说「问一下 天气」。注意只有**开头**匹配，且普通指令仍然归小米原生，不冲突。
 
