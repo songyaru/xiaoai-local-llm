@@ -24,7 +24,7 @@
 ## 目录
 
 - [整体流程](#整体流程)
-- [0. 先看效果，判断要不要折腾](#0-先看效果判断要不要折腾)
+- [简介](#简介)
 - [1. 开始前检查清单](#1-开始前检查清单)
 - [2. 下载项目](#2-下载项目)
 - [3. 找到音箱 IP 并登录](#3-找到音箱-ip-并登录)
@@ -43,7 +43,7 @@
 
 ---
 
-## 0. 先看效果，判断要不要折腾
+## 简介
 
 | 能力 | 表现 |
 |---|---|
@@ -57,9 +57,6 @@
 代价：需要刷机（失保、有变砖风险），需要一台常年开机的电脑跑模型，全部操作是命令行。
 
 ## 1. 开始前检查清单
-
-逐项确认，缺一项都跑不起来：
-
 - [ ] **机型**是 LX06 或 OH2P（音箱底部标签可查）
 - [ ] 音箱已刷 [open-xiaoai](https://github.com/idootop/open-xiaoai) 补丁固件，参考其 [刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md)。没刷过就先刷，本项目不包含刷机。
 - [ ] 音箱和电脑在**同一个局域网**
@@ -69,7 +66,7 @@
 
 ### 刷机相关的官方链接
 
-本项目只做刷机之后的桥接，刷机本身请用 open-xiaoai 项目：
+本项目只做刷机之后的桥接，刷机本身请参考 open-xiaoai 项目：
 
 | 资源 | 链接 |
 |---|---|
@@ -113,14 +110,14 @@ ls
 
 **找 IP 的三种办法**：
 
-1. 登录路由器管理页（一般是 `192.168.31.1` 或 `192.168.1.1`），在 DHCP 客户端列表里找主机名 `LX06` / `OH2P`。
+1. 登录路由器管理页（一般是 `192.168.0.1` 或 `192.168.1.1`），在 DHCP 客户端列表里找主机名 `LX06` / `OH2P`。
 2. macOS/Linux 终端执行 `arp -a | grep -i -E "lx06|oh2p"`，或先 `ping` 一遍全网段再查。
-3. 用扫描工具（如 `nmap -sn 192.168.31.0/24`）看哪台设备厂商是 Xiaomi。
+3. 用扫描工具（如 `nmap -sn 192.168.0.0/24`）看哪台设备厂商是 Xiaomi。
 
 拿到 IP 后先测试登录，密码默认是 `open-xiaoai`：
 
 ```sh
-SPEAKER=192.168.31.227      # 换成你的音箱 IP
+SPEAKER=192.168.0.227      # 换成你的音箱 IP
 ssh -o HostKeyAlgorithms=+ssh-rsa root@$SPEAKER
 ```
 
@@ -149,13 +146,13 @@ df -h /data
 **在电脑上验证**（把地址换成你的）：
 
 ```sh
-curl -s http://192.168.31.10:1234/v1/models
+curl -s http://192.168.0.10:1234/v1/models
 ```
 
 预期返回包含模型 id 的 JSON：
 
 ```json
-{"object":"list","data":[{"id":"qwen3-27b","object":"model"}, ...]}
+{"object":"list","data":[{"id":"qwen4-35b-a3b","object":"model"}, ...]}
 ```
 
 记下 `id` 字段的值，第 5 节要用。
@@ -163,7 +160,7 @@ curl -s http://192.168.31.10:1234/v1/models
 再验证一次对话接口能通（把 `模型id` 换掉）：
 
 ```sh
-curl -s http://192.168.31.10:1234/v1/chat/completions \
+curl -s http://192.168.0.10:1234/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"模型id","messages":[{"role":"user","content":"说一个字"}],"max_tokens":16}'
 ```
@@ -185,8 +182,8 @@ cp conf/local-llm.conf.example local-llm.conf
 **最少改两行：**
 
 ```sh
-MODEL_URL='http://192.168.31.10:1234/v1/chat/completions'
-MODEL_NAME='qwen3-27b'
+MODEL_URL='http://192.168.0.10:1234/v1/chat/completions'
+MODEL_NAME='qwen4-35b-a3b'
 ```
 
 **全部配置项：**
@@ -257,7 +254,7 @@ ssh root@$SPEAKER 'sh /data/local-llm/service.sh status'
 ```sh
 ssh root@$SPEAKER 'tail -5 /tmp/local-llm.log'
 # 预期最后一行形如：
-# 2026-12-05 10:00:00 watcher_ready trigger=请问 model=qwen3-27b
+# 2026-12-05 10:00:00 watcher_ready trigger=请问 model=qwen4-35b-a3b
 ```
 
 **第 3 层：模型通不通**（不出声，不走语音）

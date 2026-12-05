@@ -2,10 +2,10 @@
 # 该文件会被 bridge.sh 以 shell source 方式读取，注意引号和空格。
 
 # 模型服务地址（OpenAI 兼容）。LM Studio / vLLM / 本地集群代理都可以。
-MODEL_URL='http://192.168.1.100:1234/v1/chat/completions'
-# 模型名：填 /v1/models 里列出的 id（如 qwen3-27b）。
+MODEL_URL='http://192.168.0.10:1234/v1/chat/completions'
+# 模型名：填 /v1/models 里列出的 id（如 qwen4-35b-a3b）。
 # 如果模型服务支持路由别名（例如自建集群的 auto），也可以填别名。
-MODEL_NAME='qwen3-27b'
+MODEL_NAME='qwen4-35b-a3b'
 # 触发词：只有以它开头的最终识别结果才会交给模型，例如「请问 今天天气怎么样」。
 TRIGGER_WORD='请问'
 
