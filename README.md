@@ -2,7 +2,7 @@
 
 把小爱音箱变成"本地大模型语音助手"：喊「小爱同学」，再说「请问 ××」，音箱把问题交给局域网里的模型服务，拿到回答后用音箱自己的声音念出来。
 
-唤醒、识别、播报仍然是小米原生能力，只把"回答"这一环换成你自己的模型。模型跑在家里，问题不出局域网，也不花云端 API 的钱。
+唤醒、识别、播报仍然是小米原生能力，只把"回答"这一环换成你自己的模型。模型跑在家里，问题不出局域网，也不花云端模型的 API 费用（联网搜索走 Tavily 的免费额度）。
 
 > 适用机型：**小爱音箱 Pro（LX06）**、**Xiaomi 智能音箱 Pro（OH2P）**。其他型号请勿尝试。
 
@@ -12,7 +12,7 @@
 
 1. **刷机**：给音箱刷 open-xiaoai 补丁固件，开启 SSH。这一步由 open-xiaoai 项目负责，链接见第 1 节。
 2. **准备模型服务**：在局域网内的电脑上运行一个 OpenAI 兼容服务（LM Studio / vLLM / Ollama 等），确认 `/v1/models` 能返回模型 id。
-3. **写配置**：复制 `conf/local-llm.conf.example`，填上模型地址和模型 id。
+3. **写配置**：参考 `conf/local-llm.conf.example`，填上模型地址和模型 id。
 4. **传到音箱**：把 3 个必需文件（`bridge.sh`、`service.sh`、`local-llm.conf`）放进 `/data/local-llm/`（用 ssh 管道，scp 不可用）。
 5. **启动并验证**：`service.sh start`，日志出现 `watcher_ready`；用 `bridge.sh query` 确认模型互通。
 6. **使用**：喊「小爱同学」，再说「请问 ××」，音箱用原生 TTS 播报回答。
@@ -100,9 +100,9 @@ ls
 |---|---|---|
 | `bridge.sh` | **必需** | 主程序：读识别结果 → 调模型/搜索 → TTS 播报 |
 | `service.sh` | **必需** | 服务管理：start / stop / status，崩溃自动拉起 |
-| `conf/local-llm.conf.example` | **必需** | 配置模板，改完另存为 `local-llm.conf`，见第 5 节 |
+| `conf/local-llm.conf.example` | **必需** | 配置模板；复制成 `local-llm.conf` 再改（模板本身不传到音箱），见第 5 节 |
 | `init.sh` | 可选 | 开机自启 + 免密 SSH，见第 8 节 |
-| `ask-test.sh` | 可选 | 不喊话，注入一轮"唤醒+识别"来测链路 |
+| `ask-test.sh` | 可选 | 不喊话，注入一轮"唤醒+识别"来测链路（需服务已启动） |
 | `set-model.sh` | 可选 | 命令行换模型，等价于改配置 + 重启 + 验证 |
 | `selftest.sh` | 可选 | 60 项离线自测，在电脑上跑，不需要音箱 |
 
@@ -126,6 +126,7 @@ ssh -o HostKeyAlgorithms=+ssh-rsa root@$SPEAKER
 - 提示 `no matching host key type found`：命令里必须带 `-o HostKeyAlgorithms=+ssh-rsa`（旧版 Dropbear 只支持 ssh-rsa）。
 - 连不上：确认和音箱在同一 Wi-Fi/网段；重新插电重启音箱再试。
 - **登录成功后输入 `exit` 退出**，后续命令都在电脑上执行。
+- 后面的命令都依赖 `SPEAKER` 这个变量；**新开终端要重新执行 `SPEAKER=你的音箱IP`**，否则命令会变成 `root@` 而失败。
 
 登录进去可以顺手看下空间（`/data` 通常只剩几 MB，够放脚本，不够放模型）：
 
@@ -181,7 +182,7 @@ curl -s http://192.168.1.10:1234/v1/chat/completions \
 cp conf/local-llm.conf.example local-llm.conf
 ```
 
-> 复制出来的是**你的实际配置**，名字必须是 `local-llm.conf`：`bridge.sh` 启动时按这个文件名读取，传到音箱后就是 `/data/local-llm/local-llm.conf`。仓库里的 `.example` 是模板，保持原样不用改；生成的 `local-llm.conf` 已被 `.gitignore` 忽略，不会被提交。
+> 复制出来的是**你的实际配置**，名字必须是 `local-llm.conf`：`bridge.sh` 启动时按这个文件名读取，传到音箱后就是 `/data/local-llm/local-llm.conf`。仓库里的 `.example` 是模板，保持原样不用改。
 
 **最少改两行：**
 
@@ -190,7 +191,7 @@ MODEL_URL='http://192.168.1.10:1234/v1/chat/completions'
 MODEL_NAME='qwen4-35b-a3b'
 ```
 
-**全部配置项：**
+**常用配置项**（完整参数见模板里的注释）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -232,10 +233,15 @@ done
 ssh root@$SPEAKER 'chmod +x /data/local-llm/*.sh && ls -l /data/local-llm/'
 ```
 
-**校验文件是否完整**（两边 md5 应一致）：
+**校验文件是否完整**（两边哈希应一致）。注意 macOS 没有 `md5sum`：
 
 ```sh
+# macOS
+md5 bridge.sh local-llm.conf
+# Linux
 md5sum bridge.sh local-llm.conf
+
+# 音箱上（BusyBox 自带 md5sum）
 ssh root@$SPEAKER 'md5sum /data/local-llm/bridge.sh /data/local-llm/local-llm.conf'
 ```
 
@@ -308,6 +314,7 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 
 ```sh
 # 1) 公钥持久化到 /data（根目录只读，不能直接改 /etc）
+#    公钥路径按实际情况替换：id_ed25519.pub 或 id_rsa.pub
 ssh root@$SPEAKER 'mkdir -p /data/etc/dropbear && cat >> /data/etc/dropbear/authorized_keys && chmod 600 /data/etc/dropbear/authorized_keys' < ~/.ssh/id_ed25519.pub
 
 # 2) 写开机脚本
@@ -455,7 +462,13 @@ ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --auto'       # 跟随服务�
 
 **Q：日志里有 `model_request_failed`**
 
-音箱侧执行 `curl -s http://模型机IP:端口/v1/models`。不通就回到第 4 节排查；通了就看 `MODEL_NAME` 是否在返回的 id 列表里。
+在**音箱上**执行（地址换成你的模型机），才能验证音箱到模型机的连通性：
+
+```sh
+ssh root@$SPEAKER 'curl -s http://模型机IP:端口/v1/models'
+```
+
+不通就回到第 4 节排查；通了就看 `MODEL_NAME` 是否在返回的 id 列表里。
 
 **Q：`curl: (7) Couldn't connect to server` / `Connection refused`**
 
