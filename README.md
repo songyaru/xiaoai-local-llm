@@ -112,14 +112,14 @@ ls
 
 **找 IP 的三种办法**：
 
-1. 登录路由器管理页（一般是 `192.168.0.1` 或 `192.168.1.1`），在 DHCP 客户端列表里找主机名 `LX06` / `OH2P`。
+1. 登录路由器管理页（一般是 `192.168.1.1` 或 `192.168.0.1`），在 DHCP 客户端列表里找主机名 `LX06` / `OH2P`。
 2. macOS/Linux 终端执行 `arp -a | grep -i -E "lx06|oh2p"`，或先 `ping` 一遍全网段再查。
-3. 用扫描工具（如 `nmap -sn 192.168.0.0/24`）看哪台设备厂商是 Xiaomi。
+3. 用扫描工具（如 `nmap -sn 192.168.1.0/24`）看哪台设备厂商是 Xiaomi。
 
 拿到 IP 后先测试登录，密码默认是 `open-xiaoai`：
 
 ```sh
-SPEAKER=192.168.0.227      # 换成你的音箱 IP
+SPEAKER=192.168.1.227      # 换成你的音箱 IP
 ssh -o HostKeyAlgorithms=+ssh-rsa root@$SPEAKER
 ```
 
@@ -148,7 +148,7 @@ df -h /data
 **在电脑上验证**（把地址换成你的）：
 
 ```sh
-curl -s http://192.168.0.10:1234/v1/models
+curl -s http://192.168.1.10:1234/v1/models
 ```
 
 预期返回包含模型 id 的 JSON：
@@ -162,7 +162,7 @@ curl -s http://192.168.0.10:1234/v1/models
 再验证一次对话接口能通（把 `模型id` 换掉）：
 
 ```sh
-curl -s http://192.168.0.10:1234/v1/chat/completions \
+curl -s http://192.168.1.10:1234/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"模型id","messages":[{"role":"user","content":"说一个字"}],"max_tokens":16}'
 ```
@@ -184,7 +184,7 @@ cp conf/local-llm.conf.example local-llm.conf
 **最少改两行：**
 
 ```sh
-MODEL_URL='http://192.168.0.10:1234/v1/chat/completions'
+MODEL_URL='http://192.168.1.10:1234/v1/chat/completions'
 MODEL_NAME='qwen4-35b-a3b'
 ```
 
