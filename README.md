@@ -17,7 +17,7 @@
 5. **启动并验证**：`service.sh start`，日志出现 `watcher_ready`；用 `bridge.sh query` 确认模型互通。
 6. **使用**：喊「小爱同学」，再说「请问 ××」，音箱用原生 TTS 播报回答。
 
-可选加装：免密 SSH 与开机自启（第 8 节）、Tavily 联网搜索（第 9 节）。
+可选加装：免密 SSH 与开机自启（第 8 节）、Tavily 联网搜索（第 9 节）、音乐播放（第 10 节，需另配音乐库服务）。
 
 ---
 
@@ -34,12 +34,13 @@
 - [7. 启动与验证](#7-启动与验证)
 - [8. 可选：免密 SSH 与开机自启](#8-可选免密-ssh-与开机自启)
 - [9. 可选：联网搜索](#9-可选联网搜索)
-- [10. 日常使用](#10-日常使用)
-- [11. 换模型、改配置](#11-换模型改配置)
-- [12. 常见问题](#12-常见问题)
-- [13. 卸载](#13-卸载)
-- [14. 安全提醒](#14-安全提醒)
-- [15. 技术细节](#15-技术细节)
+- [10. 可选：音乐播放](#10-可选音乐播放)
+- [11. 日常使用](#11-日常使用)
+- [12. 换模型、改配置](#12-换模型改配置)
+- [13. 常见问题](#13-常见问题)
+- [14. 卸载](#14-卸载)
+- [15. 安全提醒](#15-安全提醒)
+- [16. 技术细节](#16-技术细节)
 
 ---
 
@@ -50,6 +51,7 @@
 | 唤醒式问答 | 说「请问 今天适合跑步吗」，其他指令（放歌、音量、智能家居）完全不受影响 |
 | 本地模型回答 | 模型在局域网内，回答不经过公网大模型；语音识别仍走小米云端，需要外网 |
 | 联网搜索（可选） | 新闻、天气这类实时问题先检索再让模型总结 |
+| 音乐播放（可选） | 「请问 播放周杰伦的晴天」点歌、「请问 播放李健的歌」歌手电台连续播；上一首/下一首/退出语音控制（需另配音乐库服务，见第 10 节） |
 | 上下文记忆 | 保留最近 4 轮，「那上海呢」能接上；闲置 180 秒自动清空，说「请问重新开始」立即清空 |
 | 可打断 | 播报中再喊「小爱同学」立刻停 |
 | 模型跟随 | 请求失败自动换当前可用模型重试一次，换模型不用改配置 |
@@ -407,7 +409,53 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 - 没有 `search_requested` → 说法里没带触发词，换「查一下 ××」再说一次。
 - 出现 `search_not_configured` → key 没读到：检查文件路径、权限、是否以 `tvly-` 开头，然后重启服务。
 
-## 10. 日常使用
+## 10. 可选：音乐播放
+
+让音箱能点歌：模型判定音乐意图后在回答里输出 `♪MUSIC:<歌名> <歌手>` 标记，桥接拿到标记去**音乐库服务**搜索、下载，再用音箱自带的 `miplayer` 直接流式播放 URL（音箱零落盘）。
+
+### 10.1 依赖：音乐库服务
+
+音乐能力**不是本仓库自带的**——需要另一台局域网设备跑一个 HTTP API 服务（作者用的是 [乐音盒 LeYinBox](https://github.com/songyaru/leyinbox-api) 风格的自建服务，12 个端点、:18080、五音源搜索 + 断点续传下载 + `/music/` 静态流）。没有这个服务，点歌会在「搜索/下载」环节失败，但**问答、搜索、联网不受影响**。
+
+配置里两个变量指向它：
+
+```sh
+# 音乐库服务地址（乐音盒 API）
+MUSIC_API='http://192.168.0.113:18080'
+# 新歌等下载的最长时间（秒）；库内已有的歌秒过
+MUSIC_TIMEOUT=240
+```
+
+**不想用音乐**：把 `SYSTEM_PROMPT` 里「音乐能力：……也不要编造音质时长。」那段删掉即可（模型不再输出标记，桥接的音乐代码不触发）。
+
+### 10.2 触发方式（对音箱说）
+
+| 想做什么 | 说法 | 行为 |
+|---|---|---|
+| 点一首歌 | 「小爱同学，请问播放周杰伦的晴天」 | 搜索取第一首，下载（库内秒过）后流播 |
+| 歌手电台 | 「小爱同学，请问播放李健的歌」 | 取这位歌手 3 首代表曲，逐首连续播放 |
+| 上一首 / 下一首 | 「小爱同学，上一首」 | 在点播历史栈里前后切歌；栈越界时让位给音箱自带的内容列表 |
+| 退出 | 「小爱同学，退出」 | 停掉当前播放（含歌手电台流），历史栈保留 |
+| 单曲循环 | 「小爱同学，单曲循环」 | 音箱固件原生支持（设 LOOP_MODE=SINGLE），播放中说即可 |
+
+注意：点歌/歌手电台要带「请问」触发词（走模型）；上一首/下一首/退出/单曲循环是**固件原生指令**，不用「请问」前缀。
+
+### 10.3 排错
+
+```sh
+ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
+```
+
+- `music_intent q=...` → 标记识别成功，开始搜索。
+- `music_selected src=kuwo ref=...` → 搜索命中（按源轮询 kuwo→kugou→netease→qq→yinyueku，首中即停）。
+- `music_submit_retry` → 下载提交 404 重试一次（音乐库服务多 worker 缓存不共享的已知坑，重试基本能过）。
+- `music_playback_started url=...` → 开始流播。
+- `music_switch dir=next/prev/pause` → 上一首/下一首/退出的固件指令被接住。
+- `music_artist_interrupted` → 歌手电台流被打断（退出/新歌/唤醒）。
+
+**点歌没声音但日志全绿**：检查音乐库服务的 `/music/` 静态目录权限和 `MUSIC_API` 地址连通性（音箱上 `curl -I http://<音乐库>:18080/api/health`）。
+
+## 11. 日常使用
 
 | 想做什么 | 命令 / 说法 |
 |---|---|
@@ -416,7 +464,9 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 | 重启 | `sh /data/local-llm/service.sh stop` 再 `start` |
 | 问一句但不出声 | `sh /data/local-llm/bridge.sh query "问题"` |
 | 单独测搜索 | `sh /data/local-llm/bridge.sh search "问题"` |
-| 换模型 | 改 `local-llm.conf` 的 `MODEL_NAME`，重启（见第 11 节） |
+| 点歌测试（不走语音） | `sh /data/local-llm/bridge.sh musicplay "歌名"` |
+| 停掉在播的歌 | `sh /data/local-llm/bridge.sh musicstop` |
+| 换模型 | 改 `local-llm.conf` 的 `MODEL_NAME`，重启（见第 12 节） |
 | 模拟一轮语音（不用喊，需装 ask-test.sh） | `sh /data/local-llm/ask-test.sh "请问 问题"` |
 | 清空记忆 | 对音箱说「请问 重新开始」，或 `rm -rf /tmp/local-llm.history` |
 | 看实时日志 | `tail -f /tmp/local-llm.log` |
@@ -424,7 +474,7 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 
 日志超过 128KB 会自动截断重写，不用手动清理；记忆存在内存盘，重启即清空。
 
-## 11. 换模型、改配置
+## 12. 换模型、改配置
 
 改任何配置后都要重启服务：
 
@@ -456,7 +506,7 @@ ssh root@$SPEAKER 'sh /data/local-llm/set-model.sh --auto'       # 跟随服务�
 
 **改回答风格**：编辑 `SYSTEM_PROMPT`，比如限制字数（适合靠音量键打断的场景）、要求更口语化。
 
-## 12. 常见问题
+## 13. 常见问题
 
 **Q：喊「请问 ××」完全没反应**
 
@@ -509,7 +559,7 @@ ssh root@$SPEAKER 'tail -3 /tmp/mico_aivs_lab/instruction.log'
 
 `df -h /data` 看一下。清理 `/data/local-llm/backups/` 里的旧备份，别往 `/data` 放模型或大文件。
 
-## 13. 卸载
+## 14. 卸载
 
 ```sh
 ssh root@$SPEAKER 'sh /data/local-llm/service.sh stop'
@@ -518,13 +568,13 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 
 如果配过免密，再把 `/data/etc/dropbear/authorized_keys` 里对应那行删掉（原地写回，不要 `mv`）。删除后音箱回到原样，小米原生功能不受影响；想彻底回原厂系统，按 [open-xiaoai 刷机教程](https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md) 里的「更新系统」一节把启动分区切回 `boot1`。
 
-## 14. 安全提醒
+## 15. 安全提醒
 
 - 模型服务的 `/v1` 端口通常没有认证，只在可信局域网使用，不要暴露到公网。
 - Tavily key 存在音箱 `/data/local-llm/tavily.key`（权限 600），不要提交到仓库或发到公开场合。
 - 上下文记忆存在内存盘 `/tmp`，重启即清空；介意的话随时 `rm -rf /tmp/local-llm.history`。
 
-## 15. 技术细节
+## 16. 技术细节
 
 <details>
 <summary>实现原理与约定</summary>
@@ -536,6 +586,8 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 - 记忆存在 `/tmp/local-llm.history`，以真实的 user/assistant 消息注入；**播报完成后**才写入，被打断或被拦截的回答不留痕，不占轮次。
 - 所有脚本兼容 BusyBox ash：没有 bash，没有 `ps -a`、`sort -V`、`head -n -1`。
 - 服务用 supervisor + PID 锁，防止重复启动；意外退出会被拉起。
+- 音乐播放：模型回答带 `♪MUSIC:<歌名> <歌手>` 标记 → 按源轮询搜索（kuwo→kugou→netease→qq→yinyueku，首中即停）→ form 体 POST 下载 → 轮询任务状态 → `miplayer -f <URL>` 流式播放（音箱零落盘）。起播前 `ubus call mediaplayer player_play_operation {action:pause}` 停掉固件内容列表，避免双音频管线叠播。
+- 音乐控制指令：固件 NLP 发 `PlaybackController Next/Prev/Pause` 独立事件（payload 空），桥接按指令行 `id` 去重检测（固件日志会轮转重写，行号偏移不可靠）。上一首/下一首在点播历史栈（`/tmp/local-llm.music.history`，每行一个文件路径）里移光标；退出 = 只杀不切、光标不动。歌手电台（`♪MUSIC:<歌手> 的歌`）取 3 首逐首下载入栈逐首播，播放被打断（SIGTERM）时停整个流。
 
 </details>
 

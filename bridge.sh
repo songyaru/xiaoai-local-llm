@@ -13,6 +13,11 @@ case "$TAVILY_API_KEY" in
     *) TAVILY_API_KEY= ;;
 esac
 
+MUSIC_API=${MUSIC_API:-http://192.168.0.113:18080}
+MUSIC_TIMEOUT=${MUSIC_TIMEOUT:-240}
+MUSIC_PID_FILE=${MUSIC_PID_FILE:-/tmp/local-llm.music.pid}
+MUSIC_HISTORY_FILE=${MUSIC_HISTORY_FILE:-/tmp/local-llm.music.history}
+
 log() {
     if [ -n "$BRIDGE_LOG_FILE" ] && [ "$(wc -c < "$BRIDGE_LOG_FILE")" -gt 131072 ]; then
         : > "$BRIDGE_LOG_FILE"
@@ -379,6 +384,294 @@ speak() {
     log 'tts_playback_completed'
 }
 
+# ==================== Music (lenomusic-api) ====================
+# 模型回答里带 ♪MUSIC:<歌名> <歌手> 标记 → 搜索取 ref → 提交下载 → 等 done
+# → miplayer 直接播 /music/ 的 URL（音箱流式播放，零落盘）。
+
+# 音箱上没有 od；用 hexdump 的 3 位八进制流 + awk 手算转 %XX。
+# 白名单用 index() 不用正则（busybox awk 的正则匹配单字符不稳），
+# "/" 必须留字面——服务端不把 %2F 当路径分隔符解码（实测 404）。
+music_urlencode() {
+    printf '%s' "$1" | hexdump -v -e '1/1 "%03o "' | awk '
+    BEGIN { safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-" "/"; }
+    {
+        for (i = 1; i <= NF; i++) {
+            v = (substr($i,1,1)-0)*64 + (substr($i,2,1)-0)*8 + (substr($i,3,1)-0)
+            c = sprintf("%c", v)
+            if (index(safe, c) > 0) printf "%s", c
+            else printf "%%%02X", v
+        }
+    }'
+}
+
+# 按源轮询：yinyueku 实测要 13-46s 会拖死全源搜索，所以排最后、单独给 20s；
+# 前四源都是秒级，首个命中即停。
+# 第二参 = artist 模式（歌手电台）：取 songs[0..2] 全部 ref（music_refs 空格分隔），
+# song 模式（默认）只取 songs[0]。
+music_pick() {
+    music_query=$1
+    for music_src in kuwo kugou netease qq yinyueku; do
+        if [ "$music_src" = yinyueku ]; then music_mt=20; else music_mt=12; fi
+        if run_command curl --fail --silent --show-error --connect-timeout 5 \
+            --max-time "$music_mt" --get \
+            --data-urlencode "q=$1" --data-urlencode "limit=3" \
+            --data-urlencode "source=$music_src" \
+            -o "$work/music-search.json" "$MUSIC_API/api/search"; then
+            if [ "$(jsonfilter -q -i "$work/music-search.json" -t '@.songs')" = array ]; then
+                music_ref=$(jsonfilter -q -i "$work/music-search.json" -e '@.songs[0].ref')
+                music_title=$(jsonfilter -q -i "$work/music-search.json" -e '@.songs[0].title')
+                music_artist=$(jsonfilter -q -i "$work/music-search.json" -e '@.songs[0].artist')
+                if [ -n "$music_ref" ]; then
+                    if [ "${2:-song}" = artist ]; then
+                        music_refs=$(jsonfilter -q -i "$work/music-search.json" -e '@.songs[*].ref')
+                        music_titles=$(jsonfilter -q -i "$work/music-search.json" -e '@.songs[*].title')
+                        music_artists=$(jsonfilter -q -i "$work/music-search.json" -e '@.songs[*].artist')
+                        log "music_selected src=$music_src mode=artist refs=$music_refs" >&2
+                    else
+                        log "music_selected src=$music_src ref=$music_ref title=$music_title artist=$music_artist" >&2
+                    fi
+                    return 0
+                fi
+            fi
+        fi
+    done
+    log 'music_search_failed' >&2
+    return 1
+}
+
+music_submit() {
+    # g_cache 是服务端每 worker 独立的 Dict（闭包不跨线程）——搜索灌进 worker A、
+    # submit 落到 worker B 会 404。重试一次（重新搜索灌缓存 + 换 worker 概率）。
+    music_attempt=1
+    while [ "$music_attempt" -le 2 ]; do
+        if run_command curl --fail --silent --show-error --connect-timeout 5 \
+            --max-time 20 --data-urlencode "ref=$music_ref" \
+            -o "$work/music-task.json" "$MUSIC_API/api/download"; then
+            music_task=$(jsonfilter -q -i "$work/music-task.json" -e '@.task.id')
+            [ -n "$music_task" ] || { log 'music_submit_bad_json' >&2; return 1; }
+            return 0
+        fi
+        music_attempt=$((music_attempt + 1))
+        [ "$music_attempt" -le 2 ] || break
+        log "music_submit_retry attempt=$music_attempt ref=$music_ref" >&2
+        music_pick "$music_query" || { log 'music_submit_repick_failed' >&2; return 1; }
+    done
+    log 'music_submit_failed' >&2
+    return 1
+}
+
+music_wait() {
+    [ -n "$music_task" ] || { log 'music_wait_no_task' >&2; return 1; }
+    waited=0
+    while [ "$waited" -lt "$MUSIC_TIMEOUT" ]; do
+        if run_command curl --fail --silent --show-error --connect-timeout 5 \
+            --max-time 10 -o "$work/music-poll.json" "$MUSIC_API/api/tasks/$music_task"; then
+            music_state=$(jsonfilter -q -i "$work/music-poll.json" -e '@.task.state')
+            case "$music_state" in
+                done)
+                    music_file=$(jsonfilter -q -i "$work/music-poll.json" -e '@.task.file_url')
+                    [ -n "$music_file" ] || return 1
+                    return 0 ;;
+                failed|cancelled)
+                    music_err=$(jsonfilter -q -i "$work/music-poll.json" -e '@.task.error')
+                    log "music_download_failed state=$music_state err=$music_err" >&2
+                    return 1 ;;
+            esac
+        fi
+        sleep 3
+        waited=$((waited + 3))
+    done
+    log 'music_download_timeout' >&2
+    return 1
+}
+
+music_play() {
+    # 第二参数 = 是否循环；第三参数 = 1 时子 shell 脱离（musicplay 子命令用，
+    # ssh 会话结束不留孤儿；watch 链路保持 wait 以保留取消语义）。
+    # 第四参数 = 1 时跳过入栈（artist 电台播放阶段，下载阶段已 push 过）。
+    music_url="$MUSIC_API$(music_urlencode "$music_file")"
+    log "music_playback_started url=$music_url loop=${2:-0} detach=${3:-0}" >&2
+    [ "${4:-0}" = 1 ] || music_history_push
+    # 固件 mediaplayer 的内容列表（故事/推荐）和 miplayer 是两条独立音频管线，
+    # 不停固件侧会叠播——起播前 pause 掉（焦点语义同手机音乐 App 抢焦点）。
+    ubus -t 5 call mediaplayer player_play_operation \
+        '{"action":"pause","media":"common"}' >/dev/null 2>&1
+    if [ "${3:-0}" = 1 ]; then
+        (
+            if [ "${2:-0}" = 1 ]; then
+                /usr/bin/miplayer -f "$music_url" --loop >/dev/null 2>&1 </dev/null &
+            else
+                /usr/bin/miplayer -f "$music_url" >/dev/null 2>&1 </dev/null &
+            fi
+            printf '%s\n' "$!" > "$MUSIC_PID_FILE"
+            wait "$!"
+        ) </dev/null >/dev/null 2>&1 &
+        return 0
+    fi
+    if [ "${2:-0}" = 1 ]; then
+        /usr/bin/miplayer -f "$music_url" --loop >/dev/null 2>&1 &
+    else
+        /usr/bin/miplayer -f "$music_url" >/dev/null 2>&1 &
+    fi
+    music_mplayer=$!
+    printf '%s\n' "$music_mplayer" > "$MUSIC_PID_FILE"
+    wait "$music_mplayer"
+    result=$?
+    rm -f "$MUSIC_PID_FILE"
+    music_mplayer=
+    [ "$result" -eq 0 ] || log "music_playback_failed code=$result" >&2
+    log 'music_playback_finished' >&2
+    return "$result"
+}
+
+# 杀掉在播的音乐（唤醒/新请求/手动 musicstop 都走这）。
+# 只认 pidfile + cmdline 里是 miplayer，避免误杀别人的进程。
+music_kill() {
+    [ -f "$MUSIC_PID_FILE" ] || return 0
+    music_pid=$(cat "$MUSIC_PID_FILE" 2>/dev/null)
+    case "$music_pid" in ''|*[!0-9]*) rm -f "$MUSIC_PID_FILE"; return 0 ;; esac
+    case "$(tr '\000' ' ' < "/proc/$music_pid/cmdline" 2>/dev/null)" in
+        *miplayer*)
+            kill "$music_pid" 2>/dev/null
+            log "music_stopped pid=$music_pid" >&2 ;;
+    esac
+    rm -f "$MUSIC_PID_FILE"
+}
+
+# 点播历史栈：每行一个 music_file（原值），追加式、最新在末尾。
+# 新点播截断当前光标之后的条目（标准播放器语义：新曲丢弃未来）。
+music_history_push() {
+    [ -n "$music_file" ] || return 0
+    [ -f "$MUSIC_HISTORY_FILE" ] || : > "$MUSIC_HISTORY_FILE"
+    music_cur_idx=$(music_history_index "$music_file")
+    if [ -n "$music_cur_idx" ]; then
+        # 光标之后有旧未来 → 截断到光标（含）。
+        music_total=$(wc -l < "$MUSIC_HISTORY_FILE" 2>/dev/null | tr -d ' ')
+        music_keep=$music_cur_idx
+        [ "$music_keep" -ge "$music_total" ] || music_keep=$music_total
+        head -n "$music_keep" "$MUSIC_HISTORY_FILE" > "$MUSIC_HISTORY_FILE.tmp" 2>/dev/null
+        mv "$MUSIC_HISTORY_FILE.tmp" "$MUSIC_HISTORY_FILE"
+    fi
+    printf '%s\n' "$music_file" >> "$MUSIC_HISTORY_FILE"
+    log "music_history_push idx=$(( $(wc -l < "$MUSIC_HISTORY_FILE" | tr -d ' ') ))" >&2
+}
+
+music_history_index() {
+    # $1 = 要找的 music_file；输出 1-based 行号，没有则空。
+    music_idx=0
+    while IFS= read -r music_line; do
+        music_idx=$((music_idx + 1))
+        [ "$music_line" = "$1" ] && { printf '%s\n' "$music_idx"; return 0; }
+    done < "$MUSIC_HISTORY_FILE" 2>/dev/null
+    return 1
+}
+
+# 固件 PlaybackController Next/Prev/Pause 指令 → 历史栈切歌或停播。
+# prev/next = 栈内移光标；pause（「退出」）= 只杀不切、光标不动。
+# 栈空或越界（Next 到末尾）→ 只杀不切（等同停）。
+music_switch() {
+    [ -f "$MUSIC_HISTORY_FILE" ] || { log 'music_switch_no_history' >&2; return 1; }
+    music_total=$(wc -l < "$MUSIC_HISTORY_FILE" | tr -d ' ')
+    [ "$music_total" -ge 1 ] || { log 'music_switch_empty_history' >&2; return 1; }
+    # 当前播放的 URL 从 pidfile 进程的 cmdline 反推不可靠（URL 被编码），
+    # 直接用栈尾 = 当前曲（music_history_push 后栈尾必是当前）。
+    music_cur=$(tail -n 1 "$MUSIC_HISTORY_FILE")
+    music_cur_idx=$(music_history_index "$music_cur")
+    [ -n "$music_cur_idx" ] || music_cur_idx=$music_total
+    if [ "$1" = pause ]; then
+        log "music_switch dir=pause idx=$music_cur_idx (stop only)" >&2
+        music_kill
+        return 0
+    fi
+    if [ "$1" = prev ]; then
+        music_target_idx=$((music_cur_idx - 1))
+    else
+        music_target_idx=$((music_cur_idx + 1))
+    fi
+    if [ "$music_target_idx" -lt 1 ] || [ "$music_target_idx" -gt "$music_total" ]; then
+        log "music_switch_out_of_range dir=$1 idx=$music_cur_idx total=$music_total" >&2
+        music_kill
+        return 1
+    fi
+    music_file=$(sed -n "${music_target_idx}p" "$MUSIC_HISTORY_FILE")
+    log "music_switch dir=$1 from=$music_cur_idx to=$music_target_idx file=$music_file" >&2
+    music_kill
+    music_loop=0
+    music_play
+}
+
+# 扫 instruction.log 找 PlaybackController Next/Prev/Pause 指令（切歌/停播）。
+# 固件会在新一轮对话时清空/重写日志，行号偏移不可靠——改用指令行的 id 去重：
+# music_seen_switch_ids 记录已处理过的指令 id，每行有唯一 id 字段。
+# 用法：music_extract_switch "$snapshot" → 输出 next|prev|pause|空（副作用：更新去重集）
+music_extract_switch() {
+    music_last_switch=
+    while IFS= read -r music_line; do
+        case "$music_line" in
+            *'"PlaybackController"'*) ;;
+            *) continue ;;
+        esac
+        case "$music_line" in
+            *'"Next"'*) music_dir=next ;;
+            *'"Prev"'*) music_dir=prev ;;
+            *'"Pause"'*) music_dir=pause ;;
+            *) continue ;;
+        esac
+        music_instr_id=$(printf '%s' "$music_line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+        [ -n "$music_instr_id" ] || continue
+        case " $music_seen_switch_ids " in
+            *" $music_instr_id "*) continue ;;
+        esac
+        music_seen_switch_ids="$music_seen_switch_ids $music_instr_id"
+        music_last_switch=$music_dir
+    done <<EOF
+$1
+EOF
+    [ -n "$music_last_switch" ] && printf '%s\n' "$music_last_switch"
+    return 0
+}
+
+# 第二个参数 = 是否已在 answer_question 里播过引导语（避免模板二次播报）。
+# 第三参 = artist 模式（歌手电台）：先全部下载入栈，再逐首播（非 detach，
+# music_play 的 wait 阻塞到播完才推进下一首），全部播完才返回。
+music_flow() {
+    if [ "${3:-song}" = artist ]; then
+        music_pick "$1" artist || { speak '音乐库暂时没找到这位歌手的歌。'; return 1; }
+        [ "${2:-0}" = 1 ] || speak "好的，来几首$1的歌。"
+        music_refs_left=$music_refs
+        music_files=
+        while [ -n "$music_refs_left" ]; do
+            music_one_ref=$(printf '%s' "$music_refs_left" | head -n 1)
+            music_refs_left=$(printf '%s' "$music_refs_left" | sed '1d')
+            music_ref=$music_one_ref
+            if music_submit && music_wait; then
+                music_history_push
+                music_files="$music_files
+$music_file"
+            else
+                log "music_artist_download_failed ref=$music_one_ref" >&2
+            fi
+        done
+        # 逐首播：每首设 music_file 后 music_play（wait 阻塞到播完）。
+        # 被打断（退出/新歌/唤醒 → music_kill）时 wait 返回非 0 → 停整个电台流。
+        music_files=$(printf '%s' "$music_files" | sed '/^$/d')
+        [ -n "$music_files" ] || { speak '这几首都下载失败了，回头再试一次。'; return 1; }
+        while [ -n "$music_files" ]; do
+            music_one_file=$(printf '%s' "$music_files" | head -n 1)
+            music_files=$(printf '%s' "$music_files" | sed '1d')
+            music_file=$music_one_file
+            music_play "" 0 0 1
+            [ "$?" -eq 0 ] || { log 'music_artist_interrupted' >&2; break; }
+        done
+        return 0
+    fi
+    music_pick "$1" || { speak '音乐库暂时没找到这首歌。'; return 1; }
+    [ "${2:-0}" = 1 ] || speak "好的，$music_title，$music_artist，开始播放。"
+    music_submit || { speak '下载任务没提交成功。'; return 1; }
+    music_wait || { speak '这首歌下载失败了，回头再试一次。'; return 1; }
+    music_play
+}
+
 answer_question() {
     if [ "$2" = takeover ]; then
         log 'voice_request_accepted'
@@ -423,6 +716,31 @@ answer_question() {
     if [ -n "$search_note" ]; then
         answer="$search_note$answer"
     fi
+    music_line=$(printf '%s\n' "$answer" | grep -m1 '♪MUSIC:' 2>/dev/null)
+    if [ -n "$music_line" ]; then
+        music_query=${music_line#*♪MUSIC:}
+        while :; do
+            case "$music_query" in
+                ' '*) music_query=${music_query#' '} ;;
+                *) break ;;
+            esac
+        done
+        music_intro=$(printf '%s\n' "$answer" | awk '/♪MUSIC:/{exit} {print}')
+        log "music_intent q=$music_query" >&2
+        history_append "$1" "$answer"
+        # 「播放 X 的歌/歌曲」泛指 → 歌手电台模式（多首入栈依次播）。
+        music_mode=song
+        case "$music_query" in
+            *的歌*|*歌曲*|*的歌儿*) music_mode=artist ;;
+        esac
+        if [ -n "$music_intro" ]; then
+            speak "$music_intro"
+            music_flow "$music_query" 1 "$music_mode"
+        else
+            music_flow "$music_query" 0 "$music_mode"
+        fi
+        return 0
+    fi
     # Only remember turns the user actually heard; an interrupted or
     # filter-blocked playback leaves no trace in the context.
     speak "$answer"
@@ -462,6 +780,7 @@ watch_requests() {
     read -r watcher_pid watcher_stat < /proc/self/stat
     answer_pid=
     answer_dialog=
+    music_seen_switch_ids=
     previous=$(cat "$INSTRUCTION_LOG" 2>/dev/null)
     extract_request <<EOF
 $previous
@@ -485,19 +804,34 @@ EOF
                 if [ "$wakeup_id" != "$answer_dialog" ]; then
                     stop_answer
                 fi
+                music_kill
             fi
         fi
         snapshot=$(cat "$INSTRUCTION_LOG" 2>/dev/null)
         if [ "$snapshot" != "$previous" ]; then
+            # 固件 PlaybackController Next/Prev（上一首/下一首切歌）。
+            # 固件会在新一轮对话清空日志，行号偏移不可靠——按指令 id 去重扫全量。
+            music_dir=$(music_extract_switch "$snapshot")
+            music_switched=
+            if [ -n "$music_dir" ]; then
+                log "music_switch_requested dir=$music_dir" >&2
+                music_switch "$music_dir" && music_switched=1
+            fi
             previous=$snapshot
             extract_request <<EOF
 $snapshot
 EOF
+            # 「请问 上一首」这类带触发词的切歌：固件发了 Next/Prev 指令，
+            # bridge 的 request 路径也会收到同一条——吞掉避免模型再答一遍。
+            if [ -n "$music_switched" ] && [ -n "$request_id" ]; then
+                last_id=$request_id
+            fi
         fi
         if [ -n "$request_id" ] && [ "$request_id" != "$last_id" ]; then
             if [ -z "$last_wakeup_id" ] || [ "$request_id" = "$last_wakeup_id" ]; then
                 last_id=$request_id
                 stop_answer
+                music_kill
                 start_answer "$question"
             fi
         fi
@@ -518,7 +852,8 @@ cleanup() {
         /tmp/tts/*) rm -f "$audio_path" ;;
     esac
     rm -f "$work/request.json" "$work/response.json" "$work/search-request.json" \
-        "$work/search-response.json" "$work/tts-result.json" "$work/auto-models.json"
+        "$work/search-response.json" "$work/tts-result.json" "$work/auto-models.json" \
+        "$work/music-search.json" "$work/music-task.json" "$work/music-poll.json"
     rmdir "$work" 2>/dev/null
 }
 
@@ -531,7 +866,10 @@ main() {
         ask) answer_question "$2" test ;;
         query) query_model "$2" && printf '%s\n' "$answer" ;;
         search) query_search "$2" && printf '%s\n' "$search_context" ;;
-        *) printf 'Usage: sh bridge.sh [watch|ask TEXT|query TEXT|search TEXT]\n' >&2; return 2 ;;
+        music) music_pick "$2" && music_submit && music_wait && printf '%s\n' "$music_file" ;;
+        musicplay) music_kill; music_pick "$2" && music_submit && music_wait && music_play "" 0 1 ;;
+        musicstop) music_kill; printf 'music stopped\n' ;;
+        *) printf 'Usage: sh bridge.sh [watch|ask TEXT|query TEXT|search TEXT|music TEXT|musicplay TEXT|musicstop]\n' >&2; return 2 ;;
     esac
 }
 
