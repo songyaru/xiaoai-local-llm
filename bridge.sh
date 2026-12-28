@@ -407,14 +407,15 @@ music_urlencode() {
 # 按源轮询：yinyueku 实测要 13-46s 会拖死全源搜索，所以排最后、单独给 20s；
 # 前四源都是秒级，首个命中即停。
 # 第二参 = artist 模式（歌手电台）：取 songs[0..2] 全部 ref（music_refs 空格分隔），
-# song 模式（默认）只取 songs[0]。
+# song 模式（默认）只取 songs[0]。第三参 = 返回条数上限（默认 3；
+# 越界顺延要更多候选，传大一点）。
 music_pick() {
     music_query=$1
     for music_src in kuwo kugou netease qq yinyueku; do
         if [ "$music_src" = yinyueku ]; then music_mt=20; else music_mt=12; fi
         if run_command curl --fail --silent --show-error --connect-timeout 5 \
             --max-time "$music_mt" --get \
-            --data-urlencode "q=$1" --data-urlencode "limit=3" \
+            --data-urlencode "q=$1" --data-urlencode "limit=${3:-3}" \
             --data-urlencode "source=$music_src" \
             -o "$work/music-search.json" "$MUSIC_API/api/search"; then
             if [ "$(jsonfilter -q -i "$work/music-search.json" -t '@.songs')" = array ]; then
@@ -538,18 +539,14 @@ music_kill() {
     rm -f "$MUSIC_PID_FILE"
 }
 
-# 点播历史栈：每行一个 music_file（原值），追加式、最新在末尾。
-# 新点播截断当前光标之后的条目（标准播放器语义：新曲丢弃未来）。
+# 点播历史栈：每行一个 music_file（原值），最新在末尾，栈尾 = 当前曲。
+# 重播/切回同一首 = 删旧条目挪到队尾（来回切歌不堆重复，光标不会
+# 被首次匹配钉在中段）；新点播直接追加队尾。
 music_history_push() {
     [ -n "$music_file" ] || return 0
     [ -f "$MUSIC_HISTORY_FILE" ] || : > "$MUSIC_HISTORY_FILE"
-    music_cur_idx=$(music_history_index "$music_file")
-    if [ -n "$music_cur_idx" ]; then
-        # 光标之后有旧未来 → 截断到光标（含）。
-        music_total=$(wc -l < "$MUSIC_HISTORY_FILE" 2>/dev/null | tr -d ' ')
-        music_keep=$music_cur_idx
-        [ "$music_keep" -ge "$music_total" ] || music_keep=$music_total
-        head -n "$music_keep" "$MUSIC_HISTORY_FILE" > "$MUSIC_HISTORY_FILE.tmp" 2>/dev/null
+    if grep -qxF -- "$music_file" "$MUSIC_HISTORY_FILE" 2>/dev/null; then
+        grep -vxF -- "$music_file" "$MUSIC_HISTORY_FILE" > "$MUSIC_HISTORY_FILE.tmp" 2>/dev/null
         mv "$MUSIC_HISTORY_FILE.tmp" "$MUSIC_HISTORY_FILE"
     fi
     printf '%s\n' "$music_file" >> "$MUSIC_HISTORY_FILE"
@@ -569,8 +566,10 @@ music_history_index() {
 # 历史栈切歌：next/prev 由 answer_question 的文本匹配调用（「请问 上一首/下一首」），
 # pause 由 instruction.log 的 PlaybackController Pause 指令扫描调用（「退出」）。
 # prev/next = 栈内移光标；pause = 只杀不切、光标不动。
-# 栈空或越界（Next 到末尾）→ 只杀不切（等同停）。
+# 栈空 → 只杀不切（等同停）；越界 → music_more_of_artist 顺延当前歌手的
+# 其他歌，没有才停。
 music_switch() {
+    music_more_tried=
     [ -f "$MUSIC_HISTORY_FILE" ] || { log 'music_switch_no_history' >&2; return 1; }
     music_total=$(wc -l < "$MUSIC_HISTORY_FILE" | tr -d ' ')
     [ "$music_total" -ge 1 ] || { log 'music_switch_empty_history' >&2; return 1; }
@@ -592,6 +591,7 @@ music_switch() {
     if [ "$music_target_idx" -lt 1 ] || [ "$music_target_idx" -gt "$music_total" ]; then
         log "music_switch_out_of_range dir=$1 idx=$music_cur_idx total=$music_total" >&2
         music_kill
+        music_more_of_artist && return 0
         return 1
     fi
     music_file=$(sed -n "${music_target_idx}p" "$MUSIC_HISTORY_FILE")
@@ -601,10 +601,59 @@ music_switch() {
     music_play
 }
 
+# 越界顺延：切到头/尾后在当前歌手的库里继续找别的歌，逐个候选跳过
+# 栈里已播过的（文件名前缀「曲名 - 」匹配 + 路径精确匹配），找到即起播。
+# 歌手从栈尾文件名「曲名 - 歌手.flac」解析，名字里没有「 - 」就放弃。
+# music_more_tried = 已经尝试过顺延（决定失败话术是「没有别的歌」还是「到头了」）。
+music_more_of_artist() {
+    music_more_tried=
+    music_more_stem=${music_cur##*/}
+    music_more_stem=${music_more_stem%.*}
+    case "$music_more_stem" in
+        *" - "*) music_more_artist=${music_more_stem##* - } ;;
+        *) return 1 ;;
+    esac
+    [ -n "$music_more_artist" ] || return 1
+    music_more_tried=1
+    music_pick "$music_more_artist" artist 10 || return 1
+    music_more_refs=$music_refs
+    music_more_titles=$music_titles
+    music_more_n=0
+    while [ -n "$music_more_refs" ]; do
+        music_more_ref=$(printf '%s\n' "$music_more_refs" | head -n 1)
+        music_more_refs=$(printf '%s\n' "$music_more_refs" | sed '1d')
+        music_more_n=$((music_more_n + 1))
+        music_more_title=$(printf '%s\n' "$music_more_titles" | sed -n "${music_more_n}p")
+        # 标题预筛：栈里某条目以「曲名 - 」开头 = 播过，跳过不下载。
+        music_more_dup=
+        while IFS= read -r music_more_line; do
+            music_more_line_stem=${music_more_line##*/}
+            music_more_line_stem=${music_more_line_stem%.*}
+            case "$music_more_line_stem" in
+                "$music_more_title - "*) music_more_dup=1; break ;;
+            esac
+        done < "$MUSIC_HISTORY_FILE"
+        [ -n "$music_more_dup" ] && continue
+        music_ref=$music_more_ref
+        music_query=$music_more_artist
+        music_submit || continue
+        music_wait || continue
+        # 下载后兜底：同一首歌换源可能路径不同，精确匹配栈再拦一道。
+        grep -qxF -- "$music_file" "$MUSIC_HISTORY_FILE" 2>/dev/null && continue
+        log "music_more_played title=$music_more_title artist=$music_more_artist" >&2
+        music_loop=0
+        music_play
+        return 0
+    done
+    return 1
+}
+
 # 切歌失败（栈空/越界）时的播报话术。
 music_switch_fail() {
     if [ ! -s "$MUSIC_HISTORY_FILE" ]; then
         speak '还没有在放歌。'
+    elif [ -n "$music_more_tried" ]; then
+        speak '没有其他歌了。'
     elif [ "$1" = prev ]; then
         speak '已经是第一首了。'
     else

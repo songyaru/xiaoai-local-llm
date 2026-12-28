@@ -434,7 +434,7 @@ MUSIC_TIMEOUT=240
 |---|---|---|
 | 点一首歌 | 「小爱同学，请问播放周杰伦的晴天」 | 搜索取第一首，下载（库内秒过）后流播 |
 | 歌手电台 | 「小爱同学，请问播放李健的歌」 | 取这位歌手 3 首代表曲，逐首连续播放 |
-| 上一首 / 下一首 | 「小爱同学，请问上一首」「请问下一首」 | 在点播历史栈里前后切歌；栈空/越界时语音提示（不进模型） |
+| 上一首 / 下一首 | 「小爱同学，请问上一首」「请问下一首」 | 在点播历史栈里前后切歌；栈到头时自动顺延当前歌手的其他歌，全播完才提示「没有其他歌了」（不进模型） |
 | 退出 | 「小爱同学，退出」 | 停掉当前播放（含歌手电台流），历史栈保留 |
 | 单曲循环 | 「小爱同学，单曲循环」 | 音箱固件原生支持（设 LOOP_MODE=SINGLE），播放中说即可 |
 
@@ -451,6 +451,7 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 - `music_submit_retry` → 下载提交 404 重试一次（音乐库服务多 worker 缓存不共享的已知坑，重试基本能过）。
 - `music_playback_started url=...` → 开始流播。
 - `music_switch dir=next/prev/pause` → 上一首/下一首（来自「请问」文本路由）或退出（固件 Pause 指令）被接住。
+- `music_more_played title=...` → 切歌越界后在当前歌手的库里找到没播过的歌，顺延起播。
 - `music_artist_interrupted` → 歌手电台流被打断（退出/新歌/唤醒）。
 
 **点歌没声音但日志全绿**：检查音乐库服务的 `/music/` 静态目录权限和 `MUSIC_API` 地址连通性（音箱上 `curl -I http://<音乐库>:18080/api/health`）。
@@ -587,7 +588,7 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 - 所有脚本兼容 BusyBox ash：没有 bash，没有 `ps -a`、`sort -V`、`head -n -1`。
 - 服务用 supervisor + PID 锁，防止重复启动；意外退出会被拉起。
 - 音乐播放：模型回答带 `♪MUSIC:<歌名> <歌手>` 标记 → 按源轮询搜索（kuwo→kugou→netease→qq→yinyueku，首中即停）→ form 体 POST 下载 → 轮询任务状态 → `miplayer -f <URL>` 流式播放（音箱零落盘）。起播前 `ubus call mediaplayer player_play_operation {action:pause}` 停掉固件内容列表，避免双音频管线叠播。
-- 音乐控制路由：上一首/下一首带「请问」触发词，在识别文本上直接匹配（不进模型），在点播历史栈（`/tmp/local-llm.music.history`，每行一个文件路径）里移光标；裸指令由固件切自己的内容列表。退出走固件 `PlaybackController Pause` 指令（payload 空），桥接按指令行 `id` 去重检测（固件日志会轮转重写，行号偏移不可靠），只杀不切、光标不动。歌手电台（`♪MUSIC:<歌手> 的歌`）取 3 首逐首下载入栈逐首播，播放被打断（SIGTERM）时停整个流。
+- 音乐控制路由：上一首/下一首带「请问」触发词，在识别文本上直接匹配（不进模型），在点播历史栈（`/tmp/local-llm.music.history`，每行一个文件路径，栈尾=当前曲，重播同一首挪尾去重）里移光标；裸指令由固件切自己的内容列表。栈到头时从栈尾文件名（`曲名 - 歌手.flac`）解析歌手回库搜索，跳过栈里已播过的候选顺延起播，全播完才提示「没有其他歌了」。退出走固件 `PlaybackController Pause` 指令（payload 空），桥接按指令行 `id` 去重检测（固件日志会轮转重写，行号偏移不可靠），只杀不切、光标不动。歌手电台（`♪MUSIC:<歌手> 的歌`）取 3 首逐首下载入栈逐首播，播放被打断（SIGTERM）时停整个流。
 
 </details>
 

@@ -255,6 +255,52 @@ check_equal 'next out of range announces last track' "$spoken" '已经是最后�
 MUSIC_HISTORY_FILE=$saved_history_file
 unset -f speak music_switch
 
+music_pick() {
+    music_pick_q=$1
+    case "$music_pick_q" in
+        周杰伦) music_refs=$'/music/彩虹 - 周杰伦.flac\n/music/晴天 - 周杰伦.flac'; music_titles=$'彩虹\n晴天' ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+music_submit() { return 0; }
+music_wait() { music_file=$music_ref; return 0; }
+music_play() { music_more_played=$music_file; return 0; }
+MUSIC_HISTORY_FILE=$work/hist
+printf '%s\n' '/music/晴天 - 周杰伦.flac' '/music/七里香 - 周杰伦.flac' > "$work/hist"
+music_cur='/music/晴天 - 周杰伦.flac'
+music_more_played=
+music_more_of_artist
+check_equal 'out of range finds new artist song' "$music_more_played" '/music/彩虹 - 周杰伦.flac'
+music_more_played=
+printf '%s\n' '/music/晴天 - 周杰伦.flac' '/music/七里香 - 周杰伦.flac' '/music/彩虹 - 周杰伦.flac' > "$work/hist"
+music_more_of_artist
+check_equal 'already played candidates rejected' "$music_more_played" ''
+check_equal 'exhaustion marked as tried' "$music_more_tried" 1
+music_cur='/music/no-separator.flac'
+music_more_tried=stale
+music_more_of_artist
+check_equal 'name without separator gives up before search' "$music_more_tried" ''
+music_cur='/music/晴天 - 周杰伦.flac'
+music_pick() { return 1; }
+music_more_of_artist
+check_equal 'search failure still marked tried' "$music_more_tried" 1
+unset -f music_pick music_submit music_wait music_play
+MUSIC_HISTORY_FILE=$saved_history_file
+
+MUSIC_HISTORY_FILE=$work/hist3
+printf '%s\n' '/music/a - x.flac' '/music/b - x.flac' '/music/c - x.flac' > "$work/hist3"
+music_file='/music/b - x.flac'
+music_history_push
+check_equal 'replay moves entry to tail' "$(printf '%s\n' '/music/a - x.flac' '/music/c - x.flac' '/music/b - x.flac')" "$(cat "$work/hist3")"
+music_file='/music/d - x.flac'
+music_history_push
+check_equal 'new song appended at tail' "$(printf '%s\n' '/music/a - x.flac' '/music/c - x.flac' '/music/b - x.flac' '/music/d - x.flac')" "$(cat "$work/hist3")"
+music_file='/music/a - x.flac'
+music_history_push
+check_equal 'head entry moves to tail without duplicate' "$(printf '%s\n' '/music/c - x.flac' '/music/b - x.flac' '/music/d - x.flac' '/music/a - x.flac')" "$(cat "$work/hist3")"
+MUSIC_HISTORY_FILE=$saved_history_file
+
 INSTRUCTION_LOG="$work/events"
 EVENT_LOG="$work/wakeups"
 : > "$EVENT_LOG"
