@@ -566,8 +566,9 @@ music_history_index() {
     return 1
 }
 
-# 固件 PlaybackController Next/Prev/Pause 指令 → 历史栈切歌或停播。
-# prev/next = 栈内移光标；pause（「退出」）= 只杀不切、光标不动。
+# 历史栈切歌：next/prev 由 answer_question 的文本匹配调用（「请问 上一首/下一首」），
+# pause 由 instruction.log 的 PlaybackController Pause 指令扫描调用（「退出」）。
+# prev/next = 栈内移光标；pause = 只杀不切、光标不动。
 # 栈空或越界（Next 到末尾）→ 只杀不切（等同停）。
 music_switch() {
     [ -f "$MUSIC_HISTORY_FILE" ] || { log 'music_switch_no_history' >&2; return 1; }
@@ -600,10 +601,22 @@ music_switch() {
     music_play
 }
 
-# 扫 instruction.log 找 PlaybackController Next/Prev/Pause 指令（切歌/停播）。
+# 切歌失败（栈空/越界）时的播报话术。
+music_switch_fail() {
+    if [ ! -s "$MUSIC_HISTORY_FILE" ]; then
+        speak '还没有在放歌。'
+    elif [ "$1" = prev ]; then
+        speak '已经是第一首了。'
+    else
+        speak '已经是最后一首了。'
+    fi
+}
+
+# 扫 instruction.log 找 PlaybackController Pause 指令（「退出」停播）。
+# 上一首/下一首已改走 answer_question 文本匹配，这里只剩 Pause（只杀不切、幂等）。
 # 固件会在新一轮对话时清空/重写日志，行号偏移不可靠——改用指令行的 id 去重：
 # music_seen_switch_ids 记录已处理过的指令 id，每行有唯一 id 字段。
-# 用法：music_extract_switch "$snapshot" → 输出 next|prev|pause|空（副作用：更新去重集）
+# 用法：music_extract_switch "$snapshot" → 置 music_last_switch 为 pause|空
 music_extract_switch() {
     music_last_switch=
     while IFS= read -r music_line; do
@@ -612,9 +625,7 @@ music_extract_switch() {
             *) continue ;;
         esac
         case "$music_line" in
-            *'"Next"'*) music_dir=next ;;
-            *'"Prev"'*) music_dir=prev ;;
-            *'"Pause"'*) music_dir=pause ;;
+            *'"Pause"'*) ;;
             *) continue ;;
         esac
         music_instr_id=$(printf '%s' "$music_line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -623,11 +634,10 @@ music_extract_switch() {
             *" $music_instr_id "*) continue ;;
         esac
         music_seen_switch_ids="$music_seen_switch_ids $music_instr_id"
-        music_last_switch=$music_dir
+        music_last_switch=pause
     done <<EOF
 $1
 EOF
-    [ -n "$music_last_switch" ] && printf '%s\n' "$music_last_switch"
     return 0
 }
 
@@ -687,6 +697,14 @@ answer_question() {
             history_reset
             speak '好的，我们重新开始。'
             return
+            ;;
+        *下一首*)
+            music_switch next || music_switch_fail next
+            return 0
+            ;;
+        *上一首*)
+            music_switch prev || music_switch_fail prev
+            return 0
             ;;
     esac
     history_load
@@ -809,9 +827,12 @@ EOF
         fi
         snapshot=$(cat "$INSTRUCTION_LOG" 2>/dev/null)
         if [ "$snapshot" != "$previous" ]; then
-            # 固件 PlaybackController Next/Prev（上一首/下一首切歌）。
-            # 固件会在新一轮对话清空日志，行号偏移不可靠——按指令 id 去重扫全量。
-            music_dir=$(music_extract_switch "$snapshot")
+            # 固件 PlaybackController Pause（「退出」停播）。
+            # 上一首/下一首已改走 answer_question 文本匹配（「请问 上一首」），
+            # 裸指令留给固件原生内容列表。指令路径直接调用（不走命令替换，
+            # 子 shell 会丢 music_seen_switch_ids 去重集）。
+            music_extract_switch "$snapshot"
+            music_dir=$music_last_switch
             music_switched=
             if [ -n "$music_dir" ]; then
                 log "music_switch_requested dir=$music_dir" >&2
@@ -821,8 +842,8 @@ EOF
             extract_request <<EOF
 $snapshot
 EOF
-            # 「请问 上一首」这类带触发词的切歌：固件发了 Next/Prev 指令，
-            # bridge 的 request 路径也会收到同一条——吞掉避免模型再答一遍。
+            # 「请问 退出」：固件也发了 Pause 指令，request 路径同一条也收到——
+            # 吞掉避免模型再答一遍。
             if [ -n "$music_switched" ] && [ -n "$request_id" ]; then
                 last_id=$request_id
             fi

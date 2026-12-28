@@ -217,6 +217,44 @@ extract_wakeup <<EOF
 EOF
 check_equal 'stream end is not another wakeup' "$wakeup_id" ''
 
+music_seen_switch_ids=
+music_extract_switch '{"header":{"name":"PlaybackController"},"id":"pc-next","directive":"Next"}'
+check_equal 'next instruction no longer handled by scanner' "$music_last_switch" ''
+music_extract_switch '{"header":{"name":"PlaybackController"},"id":"pc-pause","directive":"Pause"}'
+check_equal 'pause instruction detected' "$music_last_switch" pause
+music_extract_switch '{"header":{"name":"PlaybackController"},"id":"pc-pause","directive":"Pause"}
+{"header":{"name":"PlaybackController"},"id":"pc-next","directive":"Next"}'
+check_equal 'repeat pause id deduped across calls' "$music_last_switch" ''
+music_extract_switch '{"header":{"name":"PlaybackController"},"id":"pc-pause2","directive":"Pause"}'
+check_equal 'new pause id detected after dedupe' "$music_last_switch" pause
+music_seen_switch_ids=
+
+speak() { spoken=$1; }
+music_switch() { music_seen=$1; return 0; }
+spoken=
+answer_question '下一首' test
+check_equal 'next switch routed from text' "$music_seen" next
+answer_question '上一首' test
+check_equal 'prev switch routed from text' "$music_seen" prev
+answer_question '换下一首歌' test
+check_equal 'asr variant routed too' "$music_seen" next
+music_switch() { return 1; }
+saved_history_file=$MUSIC_HISTORY_FILE
+MUSIC_HISTORY_FILE=$work/no-such-history
+spoken=
+answer_question '下一首' test
+check_equal 'switch without history announces empty stack' "$spoken" '还没有在放歌。'
+printf '%s\n' '/tmp/song.mp3' > "$work/hist"
+MUSIC_HISTORY_FILE=$work/hist
+spoken=
+answer_question '上一首' test
+check_equal 'prev out of range announces first track' "$spoken" '已经是第一首了。'
+spoken=
+answer_question '下一首' test
+check_equal 'next out of range announces last track' "$spoken" '已经是最后一首了。'
+MUSIC_HISTORY_FILE=$saved_history_file
+unset -f speak music_switch
+
 INSTRUCTION_LOG="$work/events"
 EVENT_LOG="$work/wakeups"
 : > "$EVENT_LOG"
