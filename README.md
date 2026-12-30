@@ -415,7 +415,7 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 
 ### 10.1 依赖：音乐库服务
 
-音乐能力**不是本仓库自带的**——需要另一台局域网设备跑一个 HTTP API 服务（作者用的是自建的「乐音盒 LeYinBox」：12 个端点、:18080、五音源搜索 + 断点续传下载 + `/music/` 静态流；仓库链接待补）。没有这个服务，点歌会在「搜索/下载」环节失败，但**问答、搜索、联网不受影响**。
+音乐能力**不是本仓库自带的**——需要局域网里另一台机器跑一个 HTTP API 服务。作者用的是自建的「乐音盒 LeYinBox」（<https://github.com/songyaru/leyinbox>）：:18080、五音源搜索 + 断点续传下载 + 本地曲库 + 静态流。服务端内嵌在乐音盒 Mac app 里，**app 启动即自动拉起服务，不用手动启动**——Mac 上开着乐音盒 app 就够了。没有这个服务，点歌会在「搜索/下载」环节失败，但**问答、搜索、联网不受影响**。
 
 配置里两个变量指向它：
 
@@ -447,7 +447,7 @@ ssh root@$SPEAKER 'tail -f /tmp/local-llm.log'
 ```
 
 - `music_intent q=...` → 标记识别成功，开始搜索。
-- `music_selected src=kuwo ref=...` → 搜索命中（按源轮询 kuwo→kugou→netease→qq→yinyueku，首中即停）。
+- `music_selected src=kuwo ref=...` → 搜索命中（按源轮询 kuwo→kugou→netease→qq→yinyueku→local，首中即停；顺序 `MUSIC_SOURCES` 可覆盖）。
 - `music_submit_retry` → 下载提交 404 重试一次（音乐库服务多 worker 缓存不共享的已知坑，重试基本能过）。
 - `music_playback_started url=...` → 开始流播。
 - `music_switch dir=next/prev/pause` → 上一首/下一首（来自「请问」文本路由）或退出（固件 Pause 指令）被接住。
@@ -587,7 +587,7 @@ ssh root@$SPEAKER 'rm -rf /data/local-llm /data/init.sh /tmp/local-llm.history'
 - 记忆存在 `/tmp/local-llm.history`，以真实的 user/assistant 消息注入；**播报完成后**才写入，被打断或被拦截的回答不留痕，不占轮次。
 - 所有脚本兼容 BusyBox ash：没有 bash，没有 `ps -a`、`sort -V`、`head -n -1`。
 - 服务用 supervisor + PID 锁，防止重复启动；意外退出会被拉起。
-- 音乐播放：模型回答带 `♪MUSIC:<歌名> <歌手>` 标记 → 按源轮询搜索（kuwo→kugou→netease→qq→yinyueku，首中即停）→ form 体 POST 下载 → 轮询任务状态 → `miplayer -f <URL>` 流式播放（音箱零落盘）。起播前 `ubus call mediaplayer player_play_operation {action:pause}` 停掉固件内容列表，避免双音频管线叠播。
+- 音乐播放：模型回答带 `♪MUSIC:<歌名> <歌手>` 标记 → 按源轮询搜索（kuwo→kugou→netease→qq→yinyueku→local，首中即停；`local` = 乐音盒本地曲库兜底，网络源全挂时从登记目录直接播零下载）→ form 体 POST 下载 → 轮询任务状态 → `miplayer -f <URL>` 流式播放（音箱零落盘）。起播前 `ubus call mediaplayer player_play_operation {action:pause}` 停掉固件内容列表，避免双音频管线叠播。
 - 音乐控制路由：上一首/下一首带「请问」触发词，在识别文本上直接匹配（不进模型），在点播历史栈（`/tmp/local-llm.music.history`，每行一个文件路径，栈尾=当前曲，重播同一首挪尾去重）里移光标；裸指令由固件切自己的内容列表。栈到头时从栈尾文件名（`曲名 - 歌手.flac`）解析歌手回库搜索，跳过栈里已播过的候选顺延起播，全播完才提示「没有其他歌了」。退出走固件 `PlaybackController Pause` 指令（payload 空），桥接按指令行 `id` 去重检测（固件日志会轮转重写，行号偏移不可靠），只杀不切、光标不动。歌手电台（`♪MUSIC:<歌手> 的歌`）取 3 首逐首下载入栈逐首播，播放被打断（SIGTERM）时停整个流。
 
 </details>

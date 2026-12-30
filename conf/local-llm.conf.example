@@ -17,6 +17,9 @@ SYSTEM_PROMPT='你是小爱音箱上的中文语音助手。请直接回答问�
 MUSIC_API='http://192.168.0.113:18080'
 # 新歌等下载的最长时间（秒），库内已有的歌秒过。
 MUSIC_TIMEOUT=240
+# 源轮询顺序（首中即停）。local = 本地曲库兜底——网络源全挂时从登记目录直接播，
+# 零下载。挪到最前 = 本地优先。
+MUSIC_SOURCES='kuwo kugou netease qq yinyueku local'
 
 # 音箱固件写识别结果的日志位置，一般不用改。
 INSTRUCTION_LOG='/tmp/mico_aivs_lab/instruction.log'

@@ -17,6 +17,9 @@ MUSIC_API=${MUSIC_API:-http://192.168.0.113:18080}
 MUSIC_TIMEOUT=${MUSIC_TIMEOUT:-240}
 MUSIC_PID_FILE=${MUSIC_PID_FILE:-/tmp/local-llm.music.pid}
 MUSIC_HISTORY_FILE=${MUSIC_HISTORY_FILE:-/tmp/local-llm.music.history}
+# 源轮询顺序（首中即停；yinyueku 慢放最后单独 20s）。local = 本地曲库兜底：
+# 服务端扫登记目录按文件名匹配、任务就地 done、file_url=/media/… 零下载。
+MUSIC_SOURCES=${MUSIC_SOURCES:-kuwo kugou netease qq yinyueku local}
 
 log() {
     if [ -n "$BRIDGE_LOG_FILE" ] && [ "$(wc -c < "$BRIDGE_LOG_FILE")" -gt 131072 ]; then
@@ -404,14 +407,15 @@ music_urlencode() {
     }'
 }
 
-# 按源轮询：yinyueku 实测要 13-46s 会拖死全源搜索，所以排最后、单独给 20s；
-# 前四源都是秒级，首个命中即停。
+# 按源轮询（MUSIC_SOURCES 可覆盖顺序）：yinyueku 实测要 13-46s 会拖死全源搜索，
+# 所以排最后、单独给 20s；网络源都是秒级，首个命中即停。local 排最末 = 网络源
+# 全挂/全空时从本地曲库兜底（服务端扫目录匹配，任务就地 done，file_url=/media/…）。
 # 第二参 = artist 模式（歌手电台）：取 songs[0..2] 全部 ref（music_refs 空格分隔），
 # song 模式（默认）只取 songs[0]。第三参 = 返回条数上限（默认 3；
 # 越界顺延要更多候选，传大一点）。
 music_pick() {
     music_query=$1
-    for music_src in kuwo kugou netease qq yinyueku; do
+    for music_src in $MUSIC_SOURCES; do
         if [ "$music_src" = yinyueku ]; then music_mt=20; else music_mt=12; fi
         if run_command curl --fail --silent --show-error --connect-timeout 5 \
             --max-time "$music_mt" --get \
